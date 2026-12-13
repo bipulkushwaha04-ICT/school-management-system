@@ -1,3 +1,4 @@
+﻿import { isPlatformAdminUser } from "@/lib/platform-identity";
 
 import { NextResponse } from "next/server";
 import { eq, and, sql } from "drizzle-orm";
@@ -67,6 +68,12 @@ export async function GET(req: Request) {
     );
   }
 
+  if (isPlatformAdminUser(user)) {
+    return NextResponse.json(
+      { error: "Forbidden: Platform owner cannot access school resources." },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } }
+    );
+  }
   if (user.role !== "admin") {
     return NextResponse.json(
       { error: "Admin only" },
@@ -422,6 +429,12 @@ export async function POST(req: Request) {
     );
   }
 
+  if (isPlatformAdminUser(user)) {
+    return NextResponse.json(
+      { error: "Forbidden: Platform owner cannot access school resources." },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } }
+    );
+  }
   if (user.role !== "admin") {
     return NextResponse.json(
       { error: "Admin only" },

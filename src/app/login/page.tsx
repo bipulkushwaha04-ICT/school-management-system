@@ -1,7 +1,7 @@
-
+﻿
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth";
-import { isPlatformAdminUser } from "@/lib/platform-auth";
+import { isPlatformAdminUser } from "@/lib/platform-identity";
 import { login } from "@/actions/auth";
 import { Icon, DemoFill, Flash } from "@/components/ui";
 import { SchoolMark } from "@/components/SchoolMark";
@@ -25,8 +25,9 @@ export default async function PortalPage({
 
   if (user) {
     redirect(
-      safeNext ??
-        (isPlatformAdminUser(user) ? "/superadmin" : "/dashboard"),
+      isPlatformAdminUser(user)
+        ? "/superadmin"
+        : safeNext ?? "/dashboard"
     );
   }
 

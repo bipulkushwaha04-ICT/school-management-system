@@ -1,7 +1,11 @@
-import Link from "next/link";
-import { desc, eq } from "drizzle-orm";
+﻿import Link from "next/link";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { schools, users } from "@/db/schema";
+import {
+  PLATFORM_OWNER_USER_ID,
+  requirePlatformAdmin,
+} from "@/lib/platform-auth";
 import {
   assignSchoolAdmin,
   createSchool,
@@ -9,6 +13,8 @@ import {
   setSchoolStatus,
   updateSchool,
 } from "@/actions/platform-schools";
+import { deleteSchool } from "@/actions/delete-school";
+import { getPlatformSchoolDeletionPageData } from "@/lib/platform-school-deletion";
 import { Badge, Empty, Field, FormModal, Icon, ModalCancel, PageHead } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
@@ -49,11 +55,14 @@ export default async function PlatformSchoolsPage({
   const q = String(sp.q ?? "").trim().toLowerCase();
   const status = String(sp.status ?? "all");
 
-  const [allSchools, eligibleAdmins] = await Promise.all([
+  const platformAdmin = await requirePlatformAdmin();
+
+  const [allSchools, eligibleAdmins, deletionData] = await Promise.all([
     db.select().from(schools).orderBy(desc(schools.createdAt)),
     db.select({ id: users.id, name: users.name, email: users.email, schoolId: users.schoolId })
       .from(users)
-      .where(eq(users.role, "admin")),
+      .where(and(eq(users.role, "admin"), eq(users.isActive, true), ne(users.id, PLATFORM_OWNER_USER_ID))),
+    getPlatformSchoolDeletionPageData(platformAdmin.id),
   ]);
 
   const filtered = allSchools.filter((school) => {
@@ -117,6 +126,23 @@ export default async function PlatformSchoolsPage({
               <tbody>
                 {filtered.map((school) => {
                   const admin = eligibleAdmins.find((u) => u.schoolId === school.id);
+                  const nextStatus = school.status === "active" ? "suspended" : "active";
+                  const statusLabel =
+                    school.status === "active"
+                      ? "Suspend"
+                      : school.status === "suspended"
+                        ? "Reactivate"
+                        : "Activate";
+                  const deletionCounts = deletionData.countsBySchool[school.id] ?? {};
+                  const deletionTotal = Object.values(deletionCounts).reduce(
+                    (total, count) => total + count,
+                    0,
+                  );
+                  const canDelete =
+                    school.id !== 1 &&
+                    school.id !== deletionData.ownerSchoolId &&
+                    school.status !== "active";
+
                   return (
                     <tr key={school.id}>
                       <td>
@@ -145,9 +171,9 @@ export default async function PlatformSchoolsPage({
                           </form>
                           <form action={setSchoolStatus}>
                             <input type="hidden" name="id" value={school.id} />
-                            <input type="hidden" name="status" value={school.status === "suspended" ? "active" : "suspended"} />
+                            <input type="hidden" name="status" value={nextStatus} />
                             <button className="btn-ghost btn-sm" type="submit">
-                              {school.status === "suspended" ? "Reactivate" : "Suspend"}
+                              {statusLabel}
                             </button>
                           </form>
                           <FormModal title={`Edit ${school.name}`} icon="edit" label="Edit" wide btnClass="btn-ghost btn-sm">
@@ -178,6 +204,102 @@ export default async function PlatformSchoolsPage({
                               </div>
                             </form>
                           </FormModal>
+
+                          {canDelete && (
+                            <FormModal
+                              title={`Permanently delete ${school.name}`}
+                              icon="trash"
+                              label="Delete"
+                              btnClass="btn-ghost btn-sm text-red-600"
+                              wide
+                            >
+                              <form action={deleteSchool} className="space-y-4">
+                                <input type="hidden" name="id" value={school.id} />
+
+                                <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+                                  <p className="font-semibold">
+                                    Permanent and irreversible deletion
+                                  </p>
+                                  <p className="mt-1">
+                                    This removes this school and its associated records.
+                                    Global settings, subscription plans, and platform audit
+                                    history are preserved.
+                                  </p>
+                                </div>
+
+                                <div className="rounded-lg border p-3 space-y-2">
+                                  <div className="flex items-center justify-between gap-3">
+                                    <p className="font-semibold text-sm">Deletion preview</p>
+                                    <span className="text-sm font-semibold">
+                                      {deletionTotal.toLocaleString()} records
+                                    </span>
+                                  </div>
+
+                                  {Object.entries(deletionCounts)
+                                    .filter(([, count]) => count > 0)
+                                    .sort(([a], [b]) => a.localeCompare(b))
+                                    .map(([table, count]) => (
+                                      <div
+                                        key={table}
+                                        className="flex justify-between gap-3 border-b last:border-0 py-1 text-sm"
+                                      >
+                                        <span className="text-muted">
+                                          {table.replaceAll("_", " ")}
+                                        </span>
+                                        <span className="font-medium tabular-nums">
+                                          {count.toLocaleString()}
+                                        </span>
+                                      </div>
+                                    ))}
+
+                                  {deletionTotal === 0 && (
+                                    <p className="text-sm text-muted">
+                                      No associated records were found in the preview.
+                                    </p>
+                                  )}
+
+                                  <p className="text-xs text-muted pt-2">
+                                    These counts are a preview. The server checks the
+                                    current records and relationships again before deletion.
+                                  </p>
+                                </div>
+
+                                <Field label={`Type the exact school name: ${school.name}`}>
+                                  <input
+                                    name="confirmName"
+                                    required
+                                    autoComplete="off"
+                                    className="inp"
+                                    placeholder="Enter the exact school name"
+                                  />
+                                </Field>
+
+                                <label className="flex items-start gap-2 text-sm">
+                                  <input
+                                    type="checkbox"
+                                    name="confirmDelete"
+                                    value="yes"
+                                    required
+                                    className="mt-1"
+                                  />
+                                  <span>
+                                    I understand that this permanently deletes the school
+                                    and its associated records.
+                                  </span>
+                                </label>
+
+                                <div className="flex justify-end gap-2 pt-2">
+                                  <ModalCancel />
+                                  <button
+                                    className="btn-sm rounded-lg bg-red-600 px-4 py-2 font-semibold text-white hover:bg-red-700"
+                                    type="submit"
+                                  >
+                                    Permanently delete school
+                                  </button>
+                                </div>
+                              </form>
+                            </FormModal>
+                          )}
                         </div>
                       </td>
                     </tr>

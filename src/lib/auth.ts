@@ -1,4 +1,5 @@
-﻿import "server-only";
+import "server-only";
+import { isPlatformAdminUser } from "./platform-identity";
 import crypto from "crypto";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -61,6 +62,7 @@ export async function getSessionUser() {
         eq(sessions.token, token),
         eq(users.isActive, true),
         eq(schools.status, "active"),
+        eq(schools.approvalStatus, "approved"),
         or(isNull(users.studentId), isNull(students.deletedAt)),
       ),
     )
@@ -85,20 +87,29 @@ export async function getSessionUser() {
 /** Must be used in a server component / action. Redirects to / when logged out. */
 export async function requireUser() {
   const user = await getSessionUser();
+
   if (!user) redirect("/login");
+
+  if (isPlatformAdminUser(user)) {
+    redirect("/superadmin");
+  }
+
   return user;
 }
 
-/** Returns the user or throws (for route handlers). */
 export async function requireUserOrThrow() {
   const user = await getSessionUser();
+
   if (!user) {
     throw new Response("Unauthorized", { status: 401 });
   }
+
+  if (isPlatformAdminUser(user)) {
+    throw new Response("Forbidden", { status: 403 });
+  }
+
   return user;
 }
-
-/** Redirects unless the user has one of the given roles. */
 export async function requireRole(...roles: string[]) {
   const user = await requireUser();
   if (!roles.includes(user.role)) redirect("/dashboard");
@@ -113,22 +124,33 @@ export async function logAudit(
   entity?: string,
   entityId?: string | number,
   details?: string,
+  schoolIdOverride?: number,
 ) {
   try {
-    let schoolId = 1;
-    if (userId) {
+    let schoolId = schoolIdOverride ?? 1;
+
+    if (schoolIdOverride === undefined && userId) {
       const [u] = await db
         .select({ schoolId: users.schoolId })
         .from(users)
         .where(eq(users.id, userId))
         .limit(1);
+
       schoolId = u?.schoolId ?? 1;
     }
-    await db
-      .insert(auditLogs)
-      .values({ schoolId, userId, action, entity: entity ?? null, entityId: entityId ? String(entityId) : null, details: details ?? null });
-  } catch {
-    /* audit must never break the flow */
+
+    await db.insert(auditLogs).values({
+      schoolId,
+      userId,
+      action,
+      entity: entity ?? null,
+      entityId:
+        entityId !== undefined && entityId !== null
+          ? String(entityId)
+          : null,
+      details: details ?? null,
+    });
+  } catch (error) {
+    console.error("Audit log write failed:", error);
   }
 }
-

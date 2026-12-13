@@ -6,7 +6,7 @@ import { cookies } from "next/headers";
 import { db } from "@/db";
 import { users, sessions, students } from "@/db/schema";
 import { createSession, destroySession, hashPassword, logAudit, requireUser, verifyPassword } from "@/lib/auth";
-import { isPlatformAdminUser } from "@/lib/platform-auth";
+import { isPlatformAdminUser } from "@/lib/platform-identity";
 
 export async function flashTo(path: string, msg?: string, err = false) {
   if (!msg) redirect(path);
@@ -44,11 +44,16 @@ export async function login(formData: FormData) {
       ? requestedNext
       : null;
 
+  const isPlatformOwner = isPlatformAdminUser({
+    id: user.id,
+    email: user.email,
+    role: user.role,
+  });
+
   redirect(
-    safeNext ??
-      (isPlatformAdminUser({ id: user.id, email: user.email, role: user.role })
-        ? "/superadmin"
-        : "/dashboard"),
+    isPlatformOwner
+      ? "/superadmin"
+      : safeNext ?? "/dashboard"
   );
 }
 
