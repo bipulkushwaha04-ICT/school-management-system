@@ -276,6 +276,12 @@ export async function permanentlyDeleteSchool(
 
     counts.sessions = Number(sessionCount.rows[0].total);
 
+    const settingsCount = await client.query(
+      "SELECT COUNT(*)::bigint AS total FROM settings WHERE key LIKE $1",
+      [`s${schoolId}:%`],
+    );
+    counts.settings = Number(settingsCount.rows[0].total);
+
     const deletionOrder = [
       "fee_payments",
       "fee_invoice_items",
@@ -319,6 +325,11 @@ export async function permanentlyDeleteSchool(
     await client.query(
       "DELETE FROM users WHERE school_id = $1",
       [schoolId],
+    );
+
+    await client.query(
+      "DELETE FROM settings WHERE key LIKE $1",
+      [`s${schoolId}:%`],
     );
 
     await client.query(
