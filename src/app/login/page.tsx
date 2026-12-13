@@ -1,13 +1,40 @@
-﻿
+﻿import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/auth";
 import { isPlatformAdminUser } from "@/lib/platform-identity";
 import { login } from "@/actions/auth";
-import { Icon, DemoFill, Flash } from "@/components/ui";
+import { Icon, Flash } from "@/components/ui";
 import { SchoolMark } from "@/components/SchoolMark";
-import { DEFAULT_SCHOOL } from "@/lib/grading";
+import { LoginForm } from "./LoginForm";
 
 export const dynamic = "force-dynamic";
+
+export const metadata = {
+  title: "Sign in",
+};
+
+const features = [
+  {
+    icon: "cap",
+    title: "Students & staff",
+    detail: "One record from admission to results.",
+  },
+  {
+    icon: "clipboard",
+    title: "Attendance",
+    detail: "Mark once, report everywhere.",
+  },
+  {
+    icon: "file",
+    title: "Exams & marksheets",
+    detail: "Nepal grading, GPA and print-ready sheets.",
+  },
+  {
+    icon: "bell",
+    title: "Notes & notices",
+    detail: "The right material, for the right class.",
+  },
+];
 
 export default async function PortalPage({
   searchParams,
@@ -27,174 +54,151 @@ export default async function PortalPage({
     redirect(
       isPlatformAdminUser(user)
         ? "/superadmin"
-        : safeNext ?? "/dashboard"
+        : safeNext ?? "/dashboard",
     );
   }
 
   const err = typeof sp.err === "string" ? sp.err : "";
-
-  const features = [
-    {
-      icon: "cap",
-      t: "Student & staff records",
-      s: "ECD through Grade 10, one database",
-    },
-    {
-      icon: "clipboard",
-      t: "Daily attendance",
-      s: "Mark once, report everywhere",
-    },
-    {
-      icon: "file",
-      t: "Exams & Nepal grading",
-      s: "Auto grades, GPA and digital marksheets",
-    },
-    {
-      icon: "folder",
-      t: "Notes & study material",
-      s: "Shared straight to each class",
-    },
-    {
-      icon: "bell",
-      t: "Notices & announcements",
-      s: "For students and parents",
-    },
-  ];
+  const email = typeof sp.email === "string" ? sp.email.slice(0, 254) : "";
 
   return (
-    <div className="min-h-screen grid lg:grid-cols-[1.05fr_1fr]">
+    <div className="min-h-screen bg-surface lg:grid lg:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]">
       {/* Brand panel */}
-      <div className="relative bg-forest-deep text-white overflow-hidden flex flex-col justify-between p-8 sm:p-12">
-        <div className="relative">
-          <div className="flex items-center gap-3.5">
-            <SchoolMark light large />
+      <aside className="relative hidden overflow-hidden bg-forest-deep px-10 py-12 text-white lg:flex lg:flex-col xl:px-16 xl:py-14">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_18%_8%,rgba(217,148,42,0.22),transparent_38%),radial-gradient(circle_at_88%_82%,rgba(255,255,255,0.08),transparent_42%)]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-36 -top-40 h-[28rem] w-[28rem] rounded-full border border-white/10"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-48 -left-28 h-[30rem] w-[30rem] rounded-full border border-white/[0.07]"
+        />
 
-            <div>
-              <div className="font-display text-xl font-bold leading-tight">
-                {DEFAULT_SCHOOL.name}
-              </div>
-              <div className="font-deva text-saffron/90 text-sm mt-0.5">
-                {DEFAULT_SCHOOL.nameNp}
-              </div>
+        <div className="relative flex items-center gap-3.5">
+          <SchoolMark light large />
+          <div>
+            <div className="font-display text-2xl font-bold tracking-tight">
+              ShikshaSetu
+            </div>
+            <div className="mt-0.5 text-[10px] font-bold uppercase tracking-[0.22em] text-saffron">
+              School management
             </div>
           </div>
+        </div>
 
-          <h1 className="font-display text-3xl sm:text-4xl font-bold leading-tight mt-10 max-w-md">
-            The school office,{" "}
-            <span className="text-saffron">digitised.</span>
+        <div className="relative my-auto max-w-xl py-14">
+          <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.06] px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.16em] text-white/70">
+            <span className="h-1.5 w-1.5 rounded-full bg-saffron" />
+            One secure workspace
+          </span>
+
+          <h1 className="mt-6 font-display text-4xl font-bold leading-[1.08] tracking-[-0.02em] xl:text-5xl">
+            Your school,
+            <br />
+            <span className="text-saffron">in one place.</span>
           </h1>
 
-          <p className="text-white/70 mt-3 max-w-md text-sm leading-relaxed">
-            A complete management system for students, teachers, parents and
-            administration — from attendance to marksheets, in one secure
-            place.
+          <p className="mt-5 max-w-md text-sm leading-7 text-white/65">
+            Students, teachers, parents and administrators work from the same
+            trusted record — from the first attendance mark to the final
+            marksheet.
           </p>
 
-          <ul className="mt-8 space-y-3.5 max-w-md">
-            {features.map((f) => (
-              <li key={f.t} className="flex items-center gap-3.5">
-                <span className="w-9 h-9 rounded-lg bg-white/10 border border-white/10 flex items-center justify-center shrink-0">
-                  <Icon
-                    name={f.icon}
-                    className="w-4 h-4 text-saffron"
-                  />
+          <ul className="mt-9 grid max-w-lg gap-3 sm:grid-cols-2">
+            {features.map((feature) => (
+              <li
+                key={feature.title}
+                className="rounded-xl border border-white/10 bg-white/[0.055] p-4 backdrop-blur-[1px]"
+              >
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/10">
+                  <Icon name={feature.icon} className="h-4 w-4 text-saffron" />
                 </span>
-
-                <div>
-                  <div className="text-sm font-bold">{f.t}</div>
-                  <div className="text-xs text-white/55">{f.s}</div>
+                <div className="mt-3 text-sm font-bold text-white">
+                  {feature.title}
+                </div>
+                <div className="mt-1 text-[11px] leading-5 text-white/60">
+                  {feature.detail}
                 </div>
               </li>
             ))}
           </ul>
         </div>
 
-        <div className="relative text-xs text-white/45 flex items-center gap-2 mt-10">
-          <Icon name="pin" className="w-3.5 h-3.5" />
-          {DEFAULT_SCHOOL.address} · Government School · ECD – Grade 10
+        <div className="relative flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-6 text-[11px] text-white/55">
+          <span>Built for Nepal&apos;s schools · ECD – Grade 10</span>
+          <span className="inline-flex items-center gap-1.5">
+            <Icon name="shield" className="h-3.5 w-3.5" />
+            School-scoped access
+          </span>
         </div>
-      </div>
+      </aside>
 
-      {/* Login panel */}
-      <div className="paper-bg flex items-center justify-center p-6 sm:p-10">
-        <div className="w-full max-w-md fade-up">
-          <div className="lg:hidden flex items-center gap-3 mb-8">
-            <SchoolMark />
+      {/* Sign-in panel */}
+      <main className="paper-bg flex min-h-screen flex-col">
+        <header className="flex items-center justify-between gap-4 px-5 py-5 sm:px-10">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-inksoft transition-colors hover:text-forest"
+          >
+            <Icon name="back" className="h-3.5 w-3.5" />
+            Back to website
+          </Link>
+          <span className="hidden items-center gap-1.5 text-[11px] font-semibold text-muted sm:inline-flex">
+            <Icon name="lock" className="h-3.5 w-3.5" />
+            Secure sign in
+          </span>
+        </header>
 
-            <div>
-              <div className="font-display font-bold text-ink leading-tight">
-                {DEFAULT_SCHOOL.name}
-              </div>
-              <div className="text-xs text-muted">
-                Harion-8 (Betali), Sarlahi
+        <div className="flex flex-1 items-center justify-center px-5 pb-10 sm:px-8">
+          <div className="fade-up w-full max-w-[420px]">
+            <div className="mb-7 flex items-center gap-3 lg:hidden">
+              <SchoolMark large />
+              <div>
+                <div className="font-display text-xl font-bold leading-tight text-ink">
+                  ShikshaSetu
+                </div>
+                <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
+                  School management
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="card p-6 sm:p-7">
-            <div className="flex items-center gap-2 text-forest mb-1">
-              <Icon name="lock" className="w-4 h-4" />
-              <span className="text-[11px] font-bold uppercase tracking-widest">
-                Secure sign in
-              </span>
+            <div className="card p-6 sm:p-8">
+              <div className="mb-6">
+                <div className="eyebrow-dark">Welcome back</div>
+                <h2 className="mt-2 font-display text-3xl font-bold tracking-[-0.01em] text-ink">
+                  Sign in to your school
+                </h2>
+                <p className="mt-2 text-sm leading-6 text-muted">
+                  Use the account your school administrator created for you.
+                </p>
+              </div>
+
+              <LoginForm action={login} error={err} next={safeNext} defaultEmail={email} />
+
+              <div className="mt-6 border-t border-line pt-5">
+                <p className="text-xs leading-5 text-muted">
+                  Forgot your password? Ask your school office.
+                </p>
+              </div>
             </div>
 
-            <h2 className="font-display text-2xl font-bold text-ink">
-              Welcome back
-            </h2>
-
-            <p className="text-sm text-muted mt-1">
-              Sign in with your school account to continue.
+            <div className="mt-5 flex items-center justify-center gap-2 text-[11px] text-muted">
+              <Icon name="clock" className="h-3.5 w-3.5" />
+              Sessions expire after 7 days of inactivity.
+            </div>
+            <p className="mt-3 text-center text-[11px] text-muted">
+              Students · Parents · Teachers · Administrators
             </p>
-
-            {err && (
-              <div className="mt-4 flex items-start gap-2 text-sm text-danger bg-danger-soft border border-danger/20 rounded-lg px-3 py-2.5">
-                <Icon name="alert" className="w-4 h-4 mt-0.5 shrink-0" />
-                {err}
-              </div>
-            )}
-
-            <form action={login} className="mt-5 space-y-4">
-              {safeNext && <input type="hidden" name="next" value={safeNext} />}
-              <label className="block">
-                <span className="lbl">Email address</span>
-                <input
-                  id="login-email"
-                  name="email"
-                  type="email"
-                  required
-                  autoComplete="username"
-                  placeholder="you@sjjs.edu.np"
-                  className="inp"
-                />
-              </label>
-
-              <label className="block">
-                <span className="lbl">Password</span>
-                <input
-                  id="login-password"
-                  name="password"
-                  type="password"
-                  required
-                  autoComplete="current-password"
-                  placeholder="••••••••"
-                  className="inp"
-                />
-              </label>
-
-              <button type="submit" className="btn-primary w-full py-2.5">
-                Sign in <Icon name="arrow" className="w-4 h-4" />
-              </button>
-            </form>
           </div>
-
-          <p className="text-[11px] text-muted text-center mt-4">
-            Sessions expire automatically after 7 days of inactivity.
-          </p>
         </div>
+      </main>
 
-        <Flash />
-      </div>
+      <Flash />
     </div>
   );
 }

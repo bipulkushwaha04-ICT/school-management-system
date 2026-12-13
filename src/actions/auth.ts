@@ -19,7 +19,10 @@ export async function flashTo(path: string, msg?: string, err = false) {
 export async function login(formData: FormData) {
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const password = String(formData.get("password") ?? "");
-  const fail = (msg: string) => redirect(`/login?err=${encodeURIComponent(msg)}`);
+  const fail = (msg: string) =>
+    redirect(
+      `/login?err=${encodeURIComponent(msg)}&email=${encodeURIComponent(email.slice(0, 254))}`,
+    );
   if (!email || !password || password.length > 256) fail("Enter your email and password.");
 
   const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
