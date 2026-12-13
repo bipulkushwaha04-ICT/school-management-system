@@ -563,7 +563,8 @@ export async function getSchool(schoolId: number): Promise<SchoolInfo> {
     ? DEFAULT_SCHOOL
     : { name: "", nameNp: "", address: "", contact: "", email: "", website: "" };
 
-  const minAttendance = Number(map["min_attendance"]);
+  const minAttendanceRaw = map["min_attendance"]?.trim();
+  const minAttendance = minAttendanceRaw ? Number(minAttendanceRaw) : Number.NaN;
 
   return {
     name: map["school_name"] || row?.name || fallback.name || "School",

@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { schools, sessions, users } from "@/db/schema";
 import { flashTo } from "@/actions/auth";
@@ -35,6 +35,19 @@ async function getSchool(id: number) {
     .limit(1);
 
   return school;
+}
+
+async function revokeSchoolSessions(schoolId: number) {
+  const schoolUsers = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.schoolId, schoolId));
+
+  if (schoolUsers.length > 0) {
+    await db.delete(sessions).where(
+      inArray(sessions.userId, schoolUsers.map((u) => u.id)),
+    );
+  }
 }
 
 export async function createSchool(formData: FormData) {
@@ -149,6 +162,8 @@ export async function setSchoolStatus(formData: FormData) {
     .set({ status, updatedAt: new Date() })
     .where(eq(schools.id, id));
 
+  if (status !== "active") await revokeSchoolSessions(id);
+
   await logAudit(
     admin.id,
     `School operational status changed to ${status}`,
@@ -158,7 +173,10 @@ export async function setSchoolStatus(formData: FormData) {
     id,
   );
 
-  await flashTo("/superadmin/schools", `School operational status changed to ${status}.`);
+  await flashTo(
+    "/superadmin/schools",
+    `School operational status changed to ${status}.${status === "active" ? "" : " All school sessions were revoked."}`,
+  );
 }
 
 export async function setSchoolApproval(formData: FormData) {
@@ -184,6 +202,8 @@ export async function setSchoolApproval(formData: FormData) {
     .set({ approvalStatus: approval, updatedAt: new Date() })
     .where(eq(schools.id, id));
 
+  if (approval !== "approved") await revokeSchoolSessions(id);
+
   await logAudit(
     admin.id,
     `School approval changed to ${approval}`,
@@ -195,7 +215,7 @@ export async function setSchoolApproval(formData: FormData) {
 
   await flashTo(
     "/superadmin/schools",
-    `School approval changed to ${approval}. Operational status was not changed.`,
+    `School approval changed to ${approval}. Operational status was not changed.${approval === "approved" ? "" : " All school sessions were revoked."}`,
   );
 }
 

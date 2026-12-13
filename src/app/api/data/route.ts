@@ -550,6 +550,7 @@ export async function POST(req: Request) {
   const missing = tenantTables
     .map(([name]) => name)
     .filter((name) => !Array.isArray(payload.data[name]));
+  if (!Array.isArray(payload.data.settings)) missing.push("settings");
   if (missing.length > 0) {
     return NextResponse.json(
       { error: `Backup is incomplete. Missing: ${missing.join(", ")}.` },
