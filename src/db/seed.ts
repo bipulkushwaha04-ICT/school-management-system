@@ -1,13 +1,14 @@
 /* Seed script for SJJS SMS — run with: npx tsx src/db/seed.ts (add RESET=1 to re-seed) */
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
+import { pgPoolConfig } from "@/lib/pg-pool-config";
 import { eq, sql } from "drizzle-orm";
 import crypto from "crypto";
 import * as S from "./schema";
 import { DEFAULT_SCHOOL } from "./defaults";
 
 const url = process.env.DATABASE_URL ?? "postgresql://postgres:postgres@127.0.0.1:5432/app_db";
-const pool = new Pool({ connectionString: url });
+const pool = new Pool(pgPoolConfig(url));
 const db = drizzle(pool);
 
 function hash(pw: string) {

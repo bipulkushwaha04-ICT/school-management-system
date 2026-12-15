@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { pgPoolConfig } from "./pg-pool-config";
 
 const globalForFeePool = globalThis as unknown as {
   feePaymentPool?: Pool;
@@ -7,7 +8,7 @@ const globalForFeePool = globalThis as unknown as {
 const pool =
   globalForFeePool.feePaymentPool ??
   new Pool({
-    connectionString: process.env.DATABASE_URL,
+    ...pgPoolConfig(),
     max: 5,
     idleTimeoutMillis: 10_000,
     connectionTimeoutMillis: 10_000,

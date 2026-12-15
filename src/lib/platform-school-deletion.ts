@@ -1,6 +1,7 @@
 ﻿import "server-only";
 
 import { Pool, type PoolClient } from "pg";
+import { pgPoolConfig } from "./pg-pool-config";
 
 const globalForPg = globalThis as unknown as {
   platformSchoolPool?: Pool;
@@ -9,7 +10,7 @@ const globalForPg = globalThis as unknown as {
 export const platformSchoolPool =
   globalForPg.platformSchoolPool ??
   new Pool({
-    connectionString: process.env.DATABASE_URL,
+    ...pgPoolConfig(),
     max: 3,
   });
 
