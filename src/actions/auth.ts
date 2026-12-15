@@ -32,22 +32,34 @@ export async function login(formData: FormData) {
   if (!user || !user.isActive || !passwordOk) {
     fail("Invalid email or password. Please try again.");
   }
-  const [school] = await db
-    .select({ status: schools.status, approvalStatus: schools.approvalStatus })
-    .from(schools)
-    .where(eq(schools.id, user.schoolId))
-    .limit(1);
-  if (school?.status !== "active" || school.approvalStatus !== "approved") {
-    fail("Your school's account is not active. Please contact the platform administrator.");
-  }
-  if (user.studentId) {
-    const [activeStudent] = await db
-      .select({ id: students.id })
-      .from(students)
-      .where(and(eq(students.id, user.studentId), isNull(students.deletedAt)))
+
+  const isPlatformOwner = isPlatformAdminUser({
+    id: user.id,
+    email: user.email,
+    role: user.role,
+  });
+
+  // The platform owner must still be able to sign in when their own school is
+  // suspended or pending, otherwise a bad school status can lock out the only
+  // account able to reactivate it.
+  if (!isPlatformOwner) {
+    const [school] = await db
+      .select({ status: schools.status, approvalStatus: schools.approvalStatus })
+      .from(schools)
+      .where(eq(schools.id, user.schoolId))
       .limit(1);
-    if (!activeStudent) {
-      fail("Invalid email or password. Please try again.");
+    if (school?.status !== "active" || school.approvalStatus !== "approved") {
+      fail("Your school's account is not active. Please contact the platform administrator.");
+    }
+    if (user.studentId) {
+      const [activeStudent] = await db
+        .select({ id: students.id })
+        .from(students)
+        .where(and(eq(students.id, user.studentId), isNull(students.deletedAt)))
+        .limit(1);
+      if (!activeStudent) {
+        fail("Invalid email or password. Please try again.");
+      }
     }
   }
   await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, user.id));
@@ -59,12 +71,6 @@ export async function login(formData: FormData) {
     requestedNext.startsWith("/") && !requestedNext.startsWith("//")
       ? requestedNext
       : null;
-
-  const isPlatformOwner = isPlatformAdminUser({
-    id: user.id,
-    email: user.email,
-    role: user.role,
-  });
 
   redirect(
     isPlatformOwner

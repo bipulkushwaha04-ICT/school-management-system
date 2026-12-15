@@ -52,6 +52,8 @@ export async function getSessionUser() {
       teacherId: users.teacherId,
       token: sessions.token,
       expiresAt: sessions.expiresAt,
+      schoolStatus: schools.status,
+      schoolApprovalStatus: schools.approvalStatus,
     })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
@@ -61,8 +63,6 @@ export async function getSessionUser() {
       and(
         eq(sessions.token, token),
         eq(users.isActive, true),
-        eq(schools.status, "active"),
-        eq(schools.approvalStatus, "approved"),
         or(isNull(users.studentId), isNull(students.deletedAt)),
       ),
     )
@@ -71,6 +71,14 @@ export async function getSessionUser() {
   if (!row) return null;
   if (new Date(row.expiresAt).getTime() < Date.now()) {
     await db.delete(sessions).where(eq(sessions.token, row.token));
+    return null;
+  }
+  const isPlatformOwner = isPlatformAdminUser({
+    id: row.id,
+    email: row.email,
+    role: row.role,
+  });
+  if (!isPlatformOwner && (row.schoolStatus !== "active" || row.schoolApprovalStatus !== "approved")) {
     return null;
   }
   return {
