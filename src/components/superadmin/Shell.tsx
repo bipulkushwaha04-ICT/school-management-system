@@ -17,6 +17,7 @@ type NavItem = {
 
 const items: NavItem[] = [
   { label: "Overview", href: "/superadmin", icon: "grid", section: "Platform" },
+  { label: "School Dashboard", href: "/dashboard", icon: "cap", section: "Platform" },
   { label: "Schools", href: "/superadmin/schools", icon: "cap", section: "Platform" },
   { label: "Users", href: "/superadmin/users", icon: "users", section: "Platform" },
   { label: "Subscriptions", href: "/superadmin/subscriptions", icon: "calendar", section: "Platform" },

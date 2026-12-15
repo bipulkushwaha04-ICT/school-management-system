@@ -98,10 +98,6 @@ export async function requireUser() {
 
   if (!user) redirect("/login");
 
-  if (isPlatformAdminUser(user)) {
-    redirect("/superadmin");
-  }
-
   return user;
 }
 
@@ -110,10 +106,6 @@ export async function requireUserOrThrow() {
 
   if (!user) {
     throw new Response("Unauthorized", { status: 401 });
-  }
-
-  if (isPlatformAdminUser(user)) {
-    throw new Response("Forbidden", { status: 403 });
   }
 
   return user;

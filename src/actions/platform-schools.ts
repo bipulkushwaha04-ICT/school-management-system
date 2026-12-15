@@ -260,7 +260,13 @@ export async function createSchoolAdmin(formData: FormData) {
     .limit(1);
 
   if (existing) {
-    await flashTo(back, "That email is already used by another account.", true);
+    await flashTo(
+      back,
+      existing.id === PLATFORM_OWNER_USER_ID
+        ? "That email belongs to the platform owner, who can open the School Dashboard from the superadmin sidebar."
+        : "That email is already used by another account.",
+      true,
+    );
   }
 
   const [created] = await db

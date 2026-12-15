@@ -2,6 +2,7 @@
 import Sidebar, { NavItem } from "@/components/Sidebar";
 import { Flash } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
+import { isPlatformAdminUser } from "@/lib/platform-identity";
 import { getSchool } from "@/lib/grading";
 
 export const dynamic = "force-dynamic";
@@ -78,6 +79,17 @@ export default async function AppLayout({
     icon: "user",
     section: "Account",
   });
+
+  // The platform owner also belongs to a school, so allow them to switch into
+  // the school dashboard instead of creating a duplicate login with the same email.
+  if (isPlatformAdminUser(user)) {
+    items.unshift({
+      label: "Super Admin",
+      href: "/superadmin",
+      icon: "shield",
+      section: "Platform",
+    });
+  }
 
   return (
     <div className="flex min-h-screen flex-col lg:flex-row bg-paper">

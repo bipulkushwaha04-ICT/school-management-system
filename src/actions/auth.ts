@@ -72,11 +72,7 @@ export async function login(formData: FormData) {
       ? requestedNext
       : null;
 
-  redirect(
-    isPlatformOwner
-      ? "/superadmin"
-      : safeNext ?? "/dashboard"
-  );
+  redirect(safeNext ?? "/dashboard");
 }
 
 export async function logout() {
