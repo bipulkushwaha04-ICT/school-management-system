@@ -22,9 +22,11 @@ export async function setUserActive(formData: FormData) {
   const admin = await requirePlatformAdmin();
   const id = Number(formData.get("id"));
   const active = formData.get("active") === "true";
-  if (!id || id === PLATFORM_OWNER_USER_ID) {
+  if (!Number.isSafeInteger(id) || id <= 0 || id === PLATFORM_OWNER_USER_ID) {
     await flashTo("/superadmin/users", "That account cannot be changed here.", true);
   }
+  const [target] = await db.select({ id: users.id }).from(users).where(eq(users.id, id)).limit(1);
+  if (!target) await flashTo("/superadmin/users", "Account not found.", true);
   await db.update(users).set({ isActive: active }).where(eq(users.id, id));
   if (!active) await db.delete(sessions).where(eq(sessions.userId, id));
   await logAudit(admin.id, active ? "Account activated" : "Account deactivated", "user", id);
@@ -34,7 +36,9 @@ export async function setUserActive(formData: FormData) {
 export async function revokeUserSessions(formData: FormData) {
   const admin = await requirePlatformAdmin();
   const id = Number(formData.get("id"));
-  if (!id) await flashTo("/superadmin/users", "Invalid account.", true);
+  if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/superadmin/users", "Invalid account.", true);
+  const [target] = await db.select({ id: users.id }).from(users).where(eq(users.id, id)).limit(1);
+  if (!target) await flashTo("/superadmin/users", "Account not found.", true);
   await db.delete(sessions).where(eq(sessions.userId, id));
   await logAudit(admin.id, "Sessions revoked", "user", id);
   await flashTo("/superadmin/users", "All active sessions for this account were revoked.");
@@ -46,9 +50,11 @@ export async function createSchoolAdmin(formData: FormData) {
   const email = text(formData.get("email"))?.toLowerCase();
   const password = String(formData.get("password") ?? "");
   const schoolId = Number(formData.get("schoolId"));
-  if (!name || !email || !schoolId || password.length < 8) {
+  if (!name || !email || !Number.isInteger(schoolId) || schoolId <= 0 || password.length < 8) {
     await flashTo("/superadmin/users", "Name, school, email and a password of at least 8 characters are required.", true);
   }
+  const [school] = await db.select({ id: schools.id }).from(schools).where(eq(schools.id, schoolId)).limit(1);
+  if (!school) await flashTo("/superadmin/users", "Selected school was not found.", true);
   const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.email, email!)).limit(1);
   if (existing) await flashTo("/superadmin/users", "That email is already registered.", true);
 
@@ -66,24 +72,40 @@ export async function createSchoolAdmin(formData: FormData) {
 
 export async function savePlan(formData: FormData) {
   const admin = await requirePlatformAdmin();
-  const id = Number(formData.get("id"));
+  const rawId = text(formData.get("id"));
+  const id = rawId ? Number(rawId) : null;
+  if (rawId && (!Number.isInteger(id) || id! <= 0)) {
+    await flashTo("/superadmin/plans", "Invalid plan record.", true);
+  }
   const name = text(formData.get("name"));
   const slug = text(formData.get("slug"))?.toLowerCase().replace(/[^a-z0-9-]/g, "-");
   if (!name || !slug) await flashTo("/superadmin/plans", "Plan name and slug are required.", true);
+  if (id) {
+    const [existing] = await db.select({ id: subscriptionPlans.id }).from(subscriptionPlans).where(eq(subscriptionPlans.id, id)).limit(1);
+    if (!existing) await flashTo("/superadmin/plans", "Plan was not found.", true);
+  }
 
   const monthly = Math.max(0, Math.round(Number(formData.get("monthlyNpr")) || 0) * 100);
   const annual = Math.max(0, Math.round(Number(formData.get("annualNpr")) || 0) * 100);
   const limitRaw = text(formData.get("studentLimit"));
+  const studentLimit = limitRaw ? Number(limitRaw) : null;
+  if (studentLimit !== null && (!Number.isInteger(studentLimit) || studentLimit <= 0)) {
+    await flashTo("/superadmin/plans", "Student limit must be a positive whole number or left blank.", true);
+  }
+  const sortOrder = Number(formData.get("sortOrder") || 0);
+  if (!Number.isInteger(sortOrder)) {
+    await flashTo("/superadmin/plans", "Sort order must be a whole number.", true);
+  }
   const values = {
     name: name!,
     slug: slug!,
     description: text(formData.get("description")),
     monthlyPaisa: monthly,
     annualPaisa: annual,
-    studentLimit: limitRaw ? Math.max(1, Number(limitRaw)) : null,
+    studentLimit,
     features: text(formData.get("features")),
     isActive: formData.get("isActive") === "on",
-    sortOrder: Number(formData.get("sortOrder")) || 0,
+    sortOrder,
     updatedAt: new Date(),
   };
 
@@ -101,7 +123,9 @@ export async function togglePlan(formData: FormData) {
   const admin = await requirePlatformAdmin();
   const id = Number(formData.get("id"));
   const isActive = formData.get("isActive") === "true";
-  if (!id) await flashTo("/superadmin/plans", "Invalid plan.", true);
+  if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/superadmin/plans", "Invalid plan.", true);
+  const [existing] = await db.select({ id: subscriptionPlans.id }).from(subscriptionPlans).where(eq(subscriptionPlans.id, id)).limit(1);
+  if (!existing) await flashTo("/superadmin/plans", "Plan not found.", true);
   await db.update(subscriptionPlans).set({ isActive, updatedAt: new Date() }).where(eq(subscriptionPlans.id, id));
   await logAudit(admin.id, isActive ? "Plan activated" : "Plan deactivated", "plan", id);
   await flashTo("/superadmin/plans", isActive ? "Plan activated." : "Plan deactivated.");
@@ -112,21 +136,36 @@ export async function assignSubscription(formData: FormData) {
   const schoolId = Number(formData.get("schoolId"));
   const planId = Number(formData.get("planId"));
   const status = String(formData.get("status") ?? "active");
-  if (!schoolId || !planId || !["active", "trial", "suspended", "expired"].includes(status)) {
+  if (
+    !Number.isInteger(schoolId) || schoolId <= 0 ||
+    !Number.isInteger(planId) || planId <= 0 ||
+    !["active", "trial", "suspended", "expired"].includes(status)
+  ) {
     await flashTo("/superadmin/subscriptions", "Select a school, plan and valid status.", true);
   }
+  const [school] = await db.select({ id: schools.id }).from(schools).where(eq(schools.id, schoolId)).limit(1);
+  const [plan] = await db.select({ id: subscriptionPlans.id }).from(subscriptionPlans).where(eq(subscriptionPlans.id, planId)).limit(1);
+  if (!school || !plan) await flashTo("/superadmin/subscriptions", "Selected school or plan was not found.", true);
   const dateValue = (key: string) => {
     const raw = text(formData.get(key));
-    if (!raw) return null;
+    if (!raw) return { ok: true, value: null as Date | null };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return { ok: false, value: null as Date | null };
     const parsed = new Date(`${raw}T23:59:59Z`);
-    return Number.isNaN(parsed.getTime()) ? null : parsed;
+    return Number.isNaN(parsed.getTime())
+      ? { ok: false, value: null as Date | null }
+      : { ok: true, value: parsed };
   };
+  const expiresAt = dateValue("expiresAt");
+  const trialEndsAt = dateValue("trialEndsAt");
+  if (!expiresAt.ok || !trialEndsAt.ok) {
+    await flashTo("/superadmin/subscriptions", "Enter valid subscription dates.", true);
+  }
   const values = {
     schoolId,
     planId,
     status,
-    expiresAt: dateValue("expiresAt"),
-    trialEndsAt: dateValue("trialEndsAt"),
+    expiresAt: expiresAt.value,
+    trialEndsAt: trialEndsAt.value,
     updatedAt: new Date(),
   };
   const [existing] = await db.select({ id: schoolSubscriptions.id }).from(schoolSubscriptions).where(eq(schoolSubscriptions.schoolId, schoolId)).limit(1);
@@ -143,7 +182,12 @@ export async function savePlatformSettings(formData: FormData) {
     "registration_enabled", "school_approval_required", "maintenance_mode", "email_configured",
   ];
   for (const key of keys) {
-    const value = key.endsWith("_enabled") || key === "maintenance_mode"
+    const isBoolean =
+      key.endsWith("_enabled") ||
+      key.endsWith("_required") ||
+      key === "maintenance_mode" ||
+      key === "email_configured";
+    const value = isBoolean
       ? String(formData.get(key) === "on")
       : text(formData.get(key)) ?? "";
     await db.insert(platformSettings).values({ key, value })

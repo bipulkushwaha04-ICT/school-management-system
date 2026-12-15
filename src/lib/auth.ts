@@ -56,7 +56,7 @@ export async function getSessionUser() {
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
     .innerJoin(schools, eq(schools.id, users.schoolId))
-    .leftJoin(students, eq(students.id, users.studentId))
+    .leftJoin(students, and(eq(students.id, users.studentId), eq(students.schoolId, users.schoolId)))
     .where(
       and(
         eq(sessions.token, token),

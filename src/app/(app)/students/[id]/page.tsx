@@ -15,6 +15,7 @@ export const dynamic = "force-dynamic";
 export default async function StudentDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const studentId = Number(id);
+  if (!Number.isSafeInteger(studentId) || studentId <= 0) notFound();
   const user = await requireUser();
   const schoolId = await currentSchoolId();
 
@@ -54,7 +55,19 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
       .select({ title: notes.title, subject: subjects.name, created: notes.createdAt, type: notes.type, url: notes.url, fileName: notes.fileName, noteId: notes.id })
       .from(notes)
       .leftJoin(subjects, and(eq(subjects.id, notes.subjectId), eq(subjects.schoolId, schoolId)))
-      .where(and(sql`${notes.classId} in (select class_id from enrollments where student_id = ${studentId} and school_id = ${schoolId} and status = 'active')`, eq(notes.schoolId, schoolId)))
+      .where(
+        and(
+          eq(notes.schoolId, schoolId),
+          sql`(${notes.classId} is null or exists (
+            select 1 from enrollments e
+            where e.student_id = ${studentId}
+              and e.school_id = ${schoolId}
+              and e.status = 'active'
+              and e.class_id = ${notes.classId}
+              and (${notes.sectionId} is null or e.section_id = ${notes.sectionId})
+          ))`,
+        ),
+      )
       .orderBy(desc(notes.createdAt))
       .limit(5),
     db.select().from(attendance).where(and(eq(attendance.studentId, studentId), eq(attendance.schoolId, schoolId))).orderBy(desc(attendance.attDate)).limit(14),
@@ -155,7 +168,7 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
             <h1 className="font-display text-2xl font-bold text-ink">{st.name}</h1>
             <div className="flex flex-wrap items-center gap-2 mt-1.5">
               <Badge tone="green">{st.admissionNo}</Badge>
-              {active && <Badge tone="blue">{active.className} – {active.section} · Roll {active.rollNo ?? "—"}</Badge>}
+              {active && <Badge tone="blue">{active.className}{active.section ? ` – ${active.section}` : ""} · Roll {active.rollNo ?? "—"}</Badge>}
               <Badge tone="gray">{st.gender ?? "—"}</Badge>
               {dobAge != null && <Badge tone="gray">{dobAge} yrs</Badge>}
             </div>
@@ -262,7 +275,7 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
               {enrollmentsAll.map((e) => (
                 <li key={e.id} className="flex items-center gap-3 rounded-lg border border-linesoft px-3 py-2.5">
                   <div className="min-w-0 flex-1">
-                    <div className="text-sm font-bold">{e.className} – {e.section}</div>
+                    <div className="text-sm font-bold">{e.className}{e.section ? ` – ${e.section}` : ""}</div>
                     <div className="text-[11px] text-muted">Roll {e.rollNo ?? "—"} · {e.year}</div>
                   </div>
                   <Badge tone={e.status === "active" ? "green" : e.status === "promoted" ? "blue" : "gray"}>{e.status}</Badge>

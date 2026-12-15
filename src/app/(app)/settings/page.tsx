@@ -1,6 +1,6 @@
 
 import Image from "next/image";
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { settings as settingsTable, gradingScale, schools } from "@/db/schema";
 import { requireRole, logAudit } from "@/lib/auth";
@@ -99,7 +99,7 @@ export async function saveScaleRow(formData: FormData) {
   const valid =
     grade &&
     Number.isInteger(id) && id >= 0 &&
-    Number.isFinite(minPct) && Number.isFinite(maxPct) &&
+    Number.isInteger(minPct) && Number.isInteger(maxPct) &&
     minPct >= 0 && maxPct <= 100 && minPct <= maxPct &&
     Number.isInteger(points10) && points10 >= 0 && points10 <= 40 &&
     Number.isInteger(sortOrder);
@@ -111,6 +111,12 @@ export async function saveScaleRow(formData: FormData) {
 
   const values = { grade, minPct, maxPct, points10, isFail, sortOrder };
   if (id > 0) {
+    const [duplicate] = await db
+      .select({ id: gradingScale.id })
+      .from(gradingScale)
+      .where(and(eq(gradingScale.schoolId, schoolId), eq(gradingScale.grade, grade), ne(gradingScale.id, id)))
+      .limit(1);
+    if (duplicate) await flashTo("/settings", `Grade ${grade} already exists in this school's scale.`, true);
     const updated = await db
       .update(gradingScale)
       .set(values)

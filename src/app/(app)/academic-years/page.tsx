@@ -26,7 +26,9 @@ export async function setActiveYear(formData: FormData) {
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
   const id = Number(formData.get("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/academic-years", "Invalid academic year.", true);
   const [row] = await db.select().from(academicYears).where(and(eq(academicYears.id, id), eq(academicYears.schoolId, schoolId))).limit(1);
+  if (!row) await flashTo("/academic-years", "Academic year not found.", true);
   await db.update(academicYears).set({ status: "archived" }).where(and(sql`status = 'active'`, eq(academicYears.schoolId, schoolId)));
   await db.update(academicYears).set({ status: "active" }).where(and(eq(academicYears.id, id), eq(academicYears.schoolId, schoolId)));
   await logAudit(user.id, "Set active academic year", "year", id, row?.name);
@@ -38,8 +40,9 @@ export async function archiveYear(formData: FormData) {
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
   const id = Number(formData.get("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/academic-years", "Invalid academic year.", true);
   const [row] = await db.select().from(academicYears).where(and(eq(academicYears.id, id), eq(academicYears.schoolId, schoolId))).limit(1);
-  if (!row) return;
+  if (!row) await flashTo("/academic-years", "Academic year not found.", true);
   const count = await db.select({ c: sql<number>`count(*)::int` }).from(enrollments).where(and(eq(enrollments.academicYearId, id), eq(enrollments.schoolId, schoolId)));
   if (row.status === "active") {
     await flashTo("/academic-years", "Archive the current active year only after promoting students to the next year.", true);

@@ -17,6 +17,8 @@ export async function addClass(formData: FormData) {
   const name = String(formData.get("name") ?? "").trim();
   const level = String(formData.get("level") ?? "").trim() || "Test";
   if (!name) await flashTo("/classes", "Class name is required.", true);
+  if (name.length > 100) await flashTo("/classes", "Class name cannot exceed 100 characters.", true);
+  if (level.length > 15) await flashTo("/classes", "Level cannot exceed 15 characters.", true);
 
   const [duplicate] = await db
     .select({ id: classes.id })
@@ -47,7 +49,10 @@ export async function addSection(formData: FormData) {
   const classId = Number(formData.get("classId"));
   const name = String(formData.get("name") ?? "").trim().toUpperCase();
   if (!name) await flashTo("/classes", "Section name is required.", true);
+  if (name.length > 5) await flashTo("/classes", "Section name cannot exceed 5 characters.", true);
+  if (!Number.isInteger(classId) || classId <= 0) await flashTo("/classes", "Select a valid class.", true);
   const [c] = await db.select().from(classes).where(and(eq(classes.id, classId), eq(classes.schoolId, schoolId))).limit(1);
+  if (!c) await flashTo("/classes", "Selected class was not found.", true);
   const exists = await db.select().from(sections).where(and(eq(sections.classId, classId), eq(sections.name, name), eq(sections.schoolId, schoolId))).limit(1);
   if (exists.length > 0) await flashTo("/classes", `Section ${name} already exists in ${c?.name}.`, true);
   await db.insert(sections).values({ classId, name, schoolId });
@@ -60,8 +65,9 @@ export async function deleteSection(formData: FormData) {
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
   const id = Number(formData.get("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/classes", "Invalid section.", true);
   const [sec] = await db.select().from(sections).where(and(eq(sections.id, id), eq(sections.schoolId, schoolId))).limit(1);
-  if (!sec) return;
+  if (!sec) await flashTo("/classes", "Section was not found.", true);
   const count = await db.select({ c: sql<number>`count(*)::int` }).from(enrollments).where(and(eq(enrollments.sectionId, id), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId)));
   if (count[0].c > 0) await flashTo("/classes", "This section still has enrolled students. Move them first.", true);
   await db.delete(sections).where(and(eq(sections.id, id), eq(sections.schoolId, schoolId)));
@@ -77,7 +83,24 @@ export async function saveAssignment(formData: FormData) {
   const subjectId = Number(formData.get("subjectId"));
   const teacherId = formData.get("teacherId") ? Number(formData.get("teacherId")) : null;
   const isClassTeacher = formData.get("isClassTeacher") === "on";
-  if (!classId || !subjectId) await flashTo("/classes", "Select a class and subject.", true);
+  if (!Number.isInteger(classId) || classId <= 0 || !Number.isInteger(subjectId) || subjectId <= 0) {
+    await flashTo("/classes", "Select a valid class and subject.", true);
+  }
+  if (teacherId !== null && (!Number.isInteger(teacherId) || teacherId <= 0)) {
+    await flashTo("/classes", "Select a valid teacher.", true);
+  }
+  if (isClassTeacher && teacherId === null) {
+    await flashTo("/classes", "Assign a teacher before marking the subject as class teacher.", true);
+  }
+
+  const [c] = await db.select().from(classes).where(and(eq(classes.id, classId), eq(classes.schoolId, schoolId))).limit(1);
+  const [sb] = await db.select().from(subjects).where(and(eq(subjects.id, subjectId), eq(subjects.schoolId, schoolId))).limit(1);
+  if (!c || !sb) await flashTo("/classes", "Selected class or subject was not found.", true);
+
+  if (teacherId !== null) {
+    const [teacher] = await db.select({ id: teachers.id }).from(teachers).where(and(eq(teachers.id, teacherId), eq(teachers.status, "active"), eq(teachers.schoolId, schoolId))).limit(1);
+    if (!teacher) await flashTo("/classes", "Selected teacher was not found or is inactive.", true);
+  }
 
   const existing = await db.select().from(classSubjects).where(and(eq(classSubjects.classId, classId), eq(classSubjects.subjectId, subjectId), eq(classSubjects.schoolId, schoolId))).limit(1);
   let savedId = existing[0]?.id;
@@ -94,10 +117,8 @@ export async function saveAssignment(formData: FormData) {
     // only one class teacher per class
     await db.update(classSubjects).set({ isClassTeacher: false }).where(and(eq(classSubjects.classId, classId), sql`${classSubjects.id} != ${savedId}`, eq(classSubjects.schoolId, schoolId)));
   }
-  const [c] = await db.select().from(classes).where(and(eq(classes.id, classId), eq(classes.schoolId, schoolId))).limit(1);
-  const [sb] = await db.select().from(subjects).where(and(eq(subjects.id, subjectId), eq(subjects.schoolId, schoolId))).limit(1);
-  await logAudit(user.id, "Saved subject assignment", "classSubject", undefined, `${c?.name}: ${sb?.name}${teacherId ? " → teacher assigned" : ""}`);
-  await flashTo("/classes?classId=" + classId, `Assignment saved for ${sb?.name} (${c?.name}).`);
+  await logAudit(user.id, "Saved subject assignment", "classSubject", undefined, `${c.name}: ${sb.name}${teacherId ? " → teacher assigned" : ""}`);
+  await flashTo("/classes?classId=" + classId, `Assignment saved for ${sb.name} (${c.name}).`);
 }
 
 export async function removeAssignment(formData: FormData) {
@@ -105,10 +126,16 @@ export async function removeAssignment(formData: FormData) {
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
   const id = Number(formData.get("id"));
-  const classId = Number(formData.get("classId") || 0);
+  if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/classes", "Invalid assignment.", true);
+  const [row] = await db
+    .select({ id: classSubjects.id, classId: classSubjects.classId })
+    .from(classSubjects)
+    .where(and(eq(classSubjects.id, id), eq(classSubjects.schoolId, schoolId)))
+    .limit(1);
+  if (!row) await flashTo("/classes", "Assignment was not found.", true);
   await db.delete(classSubjects).where(and(eq(classSubjects.id, id), eq(classSubjects.schoolId, schoolId)));
   await logAudit(user.id, "Removed subject assignment", "classSubject", id);
-  await flashTo("/classes?classId=" + classId, "Assignment removed.");
+  await flashTo("/classes?classId=" + row.classId, "Assignment removed.");
 }
 
 export async function setClassTeacher(formData: FormData) {
@@ -116,13 +143,14 @@ export async function setClassTeacher(formData: FormData) {
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
   const id = Number(formData.get("id"));
-  const classId = Number(formData.get("classId"));
+  if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/classes", "Invalid assignment.", true);
   const row = (await db.select().from(classSubjects).where(and(eq(classSubjects.id, id), eq(classSubjects.schoolId, schoolId))).limit(1))[0];
-  if (!row) return;
-  await db.update(classSubjects).set({ isClassTeacher: false }).where(and(eq(classSubjects.classId, classId), eq(classSubjects.schoolId, schoolId)));
+  if (!row) await flashTo("/classes", "Assignment was not found.", true);
+  if (row.teacherId === null) await flashTo("/classes?classId=" + row.classId, "Assign a teacher before making this subject the class teacher.", true);
+  await db.update(classSubjects).set({ isClassTeacher: false }).where(and(eq(classSubjects.classId, row.classId), eq(classSubjects.schoolId, schoolId)));
   await db.update(classSubjects).set({ isClassTeacher: true }).where(and(eq(classSubjects.id, id), eq(classSubjects.schoolId, schoolId)));
   await logAudit(user.id, "Set class teacher", "classSubject", id);
-  await flashTo("/classes?classId=" + classId, "Class teacher updated.");
+  await flashTo("/classes?classId=" + row.classId, "Class teacher updated.");
 }
 
 /* ----------------------------------- Page ----------------------------------- */

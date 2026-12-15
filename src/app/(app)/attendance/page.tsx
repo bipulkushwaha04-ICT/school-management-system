@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { eq, and, sql, desc, inArray } from "drizzle-orm";
+import { eq, and, sql, desc, inArray, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { students, enrollments, classes, sections, attendance, classSubjects, parentChildren, academicYears } from "@/db/schema";
 import { requireUser, requireRole, logAudit } from "@/lib/auth";
@@ -9,6 +9,10 @@ import { attendancePct, fmtDate, todayStr, addDays, dateStr, getSchool } from "@
 import { PageHead, Badge, Donut, Icon, Empty, Field } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
+
+function validDate(value: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime());
+}
 
 /* ---------------------------------- Actions --------------------------------- */
 
@@ -23,14 +27,25 @@ export async function markAttendance(formData: FormData) {
   const classId = Number(formData.get("classId"));
   const sectionId = formData.get("sectionId") ? Number(formData.get("sectionId")) : null;
   const date = String(formData.get("date") ?? "").slice(0, 10);
-  if (!classId || !date) await flashTo("/attendance", "Select a class and date.", true);
+  if (!Number.isInteger(classId) || classId <= 0 || !validDate(date)) {
+    await flashTo("/attendance", "Select a valid class and date.", true);
+  }
+  if (sectionId !== null) {
+    if (!Number.isInteger(sectionId) || sectionId <= 0) await flashTo("/attendance", "Invalid section.", true);
+    const [section] = await db.select({ id: sections.id }).from(sections).where(and(eq(sections.id, sectionId), eq(sections.classId, classId), eq(sections.schoolId, schoolId))).limit(1);
+    if (!section) await flashTo("/attendance", "Selected section does not belong to that class.", true);
+  }
 
   // teachers can only mark their assigned classes
   if (user.role === "teacher") {
+    if (!user.teacherId) {
+      await flashTo("/attendance", "Your account is not linked to a teacher record.", true);
+      return;
+    }
     const mine = await db
       .select()
       .from(classSubjects)
-      .where(and(eq(classSubjects.teacherId, user.teacherId!), eq(classSubjects.schoolId, schoolId)));
+      .where(and(eq(classSubjects.teacherId, user.teacherId), eq(classSubjects.schoolId, schoolId)));
     if (!mine.some((m) => m.classId === classId)) {
       await flashTo("/attendance", "You can only mark attendance for your assigned classes.", true);
       return;
@@ -40,6 +55,7 @@ export async function markAttendance(formData: FormData) {
   const roster = await db
     .select({ id: enrollments.studentId })
     .from(enrollments)
+    .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
     .where(
       sectionId
         ? and(eq(enrollments.classId, classId), eq(enrollments.sectionId, sectionId), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId))
@@ -74,7 +90,9 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
   if (user.role === "parent") return <ChildView userId={user.id} initialChild={sp.child ? Number(sp.child) : null} />;
 
   if (mode === "report") return <Report searchParams={sp} />;
-  return <Register mode={mode} classId={sp.classId ? Number(sp.classId) : null} sectionId={sp.sectionId ? Number(sp.sectionId) : null} date={sp.date ? String(sp.date) : todayStr()} user={user} />;
+  const requestedDate = sp.date ? String(sp.date) : todayStr();
+  const date = validDate(requestedDate) ? requestedDate : todayStr();
+  return <Register mode={mode} classId={sp.classId ? Number(sp.classId) : null} sectionId={sp.sectionId ? Number(sp.sectionId) : null} date={date} user={user} />;
 }
 
 /* ------------------------------ Teacher register ----------------------------- */
@@ -85,11 +103,11 @@ async function Register({ classId, sectionId, date, user }: { classId: number | 
   const [allClasses, allSections, myClasses] = await Promise.all([
     db.select().from(classes).where(eq(classes.schoolId, schoolId)).orderBy(classes.sortOrder),
     db.select().from(sections).where(eq(sections.schoolId, schoolId)).orderBy(sections.name),
-    user.role === "teacher"
+    user.role === "teacher" && user.teacherId
       ? db
           .select({ classId: classSubjects.classId, class: classes.name })
           .from(classSubjects)
-          .innerJoin(classes, eq(classes.id, classSubjects.classId))
+          .innerJoin(classes, and(eq(classes.id, classSubjects.classId), eq(classes.schoolId, schoolId)))
           .where(and(eq(classSubjects.teacherId, user.teacherId), eq(classSubjects.schoolId, schoolId)))
       : Promise.resolve([]),
   ]);
@@ -104,7 +122,7 @@ async function Register({ classId, sectionId, date, user }: { classId: number | 
     db
       .select({ student: students, rollNo: enrollments.rollNo })
       .from(enrollments)
-      .innerJoin(students, eq(students.id, enrollments.studentId))
+      .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
       .where(
         and(
           eq(enrollments.classId, effClass ?? -1),
@@ -215,11 +233,13 @@ async function Register({ classId, sectionId, date, user }: { classId: number | 
 async function Report({ searchParams }: { searchParams: Record<string, string | string[] | undefined> }) {
   await requireRole("admin");
   const schoolId = await currentSchoolId();
-  const [allClasses, allSections, activeYear] = await Promise.all([
+  const [allClasses, allSections, activeYear, school] = await Promise.all([
     db.select().from(classes).where(eq(classes.schoolId, schoolId)).orderBy(classes.sortOrder),
     db.select().from(sections).where(eq(sections.schoolId, schoolId)).orderBy(sections.name),
     db.select().from(academicYears).where(and(eq(academicYears.status, "active"), eq(academicYears.schoolId, schoolId))).limit(1),
+    getSchool(schoolId),
   ]);
+  const minAttendance = school.minAttendance;
   const effClass = searchParams.classId ? Number(searchParams.classId) : allClasses[allClasses.length - 1]?.id ?? null;
   const effSections = allSections.filter((s) => s.classId === effClass);
   const effSection = searchParams.sectionId ? Number(searchParams.sectionId) : effSections[0]?.id ?? null;
@@ -227,12 +247,12 @@ async function Report({ searchParams }: { searchParams: Record<string, string | 
   const roster = await db
     .select({ student: students, rollNo: enrollments.rollNo })
     .from(enrollments)
-    .innerJoin(students, eq(students.id, enrollments.studentId))
+    .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
     .where(and(eq(enrollments.classId, effClass ?? -1), effSection ? eq(enrollments.sectionId, effSection) : sql`true`, eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId)))
     .orderBy(enrollments.rollNo);
 
   const fromParam = String(searchParams.from ?? "");
-  const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(fromParam)
+  const fromDate = validDate(fromParam)
     ? new Date(`${fromParam}T00:00:00`)
     : new Date(`${addDays(new Date(), -29)}T00:00:00`);
   const from = dateStr(fromDate);
@@ -285,12 +305,12 @@ async function Report({ searchParams }: { searchParams: Record<string, string | 
           <div className="text-[11px] font-bold uppercase tracking-wide text-muted mt-1">Class average (30d)</div>
         </div>
         <div className="card p-4 text-center">
-          <div className="text-2xl font-extrabold text-ink">{rows.filter((x) => x.p.pct >= 75).length}</div>
-          <div className="text-[11px] font-bold uppercase tracking-wide text-muted mt-1">Students ≥ 75%</div>
+          <div className="text-2xl font-extrabold text-ink">{rows.filter((x) => x.p.pct >= minAttendance).length}</div>
+          <div className="text-[11px] font-bold uppercase tracking-wide text-muted mt-1">Students ≥ {minAttendance}%</div>
         </div>
         <div className="card p-4 text-center">
-          <div className="text-2xl font-extrabold text-danger">{rows.filter((x) => x.p.pct < 75).length}</div>
-          <div className="text-[11px] font-bold uppercase tracking-wide text-muted mt-1">Below 75% (at risk)</div>
+          <div className="text-2xl font-extrabold text-danger">{rows.filter((x) => x.p.pct < minAttendance).length}</div>
+          <div className="text-[11px] font-bold uppercase tracking-wide text-muted mt-1">Below {minAttendance}% (at risk)</div>
         </div>
       </div>
 
@@ -315,12 +335,12 @@ async function Report({ searchParams }: { searchParams: Record<string, string | 
                     <td>
                       <div className="flex items-center gap-2">
                         <div className="w-24 h-1.5 rounded-full bg-linesoft overflow-hidden">
-                          <div className={`h-full rounded-full ${p.pct >= 75 ? "bg-forest" : "bg-danger"}`} style={{ width: `${p.pct}%` }} />
+                          <div className={`h-full rounded-full ${p.pct >= minAttendance ? "bg-forest" : "bg-danger"}`} style={{ width: `${p.pct}%` }} />
                         </div>
-                        <span className={`text-sm font-bold ${p.pct >= 75 ? "text-forest" : "text-danger"}`}>{p.pct}%</span>
+                        <span className={`text-sm font-bold ${p.pct >= minAttendance ? "text-forest" : "text-danger"}`}>{p.pct}%</span>
                       </div>
                     </td>
-                    <td>{p.pct >= 75 ? <Badge tone="green">OK</Badge> : <Badge tone="red">At risk</Badge>}</td>
+                    <td>{p.pct >= minAttendance ? <Badge tone="green">OK</Badge> : <Badge tone="red">At risk</Badge>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -388,7 +408,7 @@ async function ChildView({ userId, initialChild }: { userId: number; initialChil
   const children = await db
     .select({ id: students.id, name: students.name })
     .from(parentChildren)
-    .innerJoin(students, eq(students.id, parentChildren.studentId))
+    .innerJoin(students, and(eq(students.id, parentChildren.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
     .where(and(eq(parentChildren.userId, userId), eq(parentChildren.schoolId, schoolId)));
   if (children.length === 0) {
     return (
@@ -421,7 +441,7 @@ async function ChildView({ userId, initialChild }: { userId: number; initialChil
 async function ChildAttendance({ studentId }: { studentId: number }) {
   const schoolId = await currentSchoolId();
   const [child, school] = await Promise.all([
-    db.select().from(students).where(and(eq(students.id, studentId), eq(students.schoolId, schoolId))).limit(1),
+    db.select().from(students).where(and(eq(students.id, studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt))).limit(1),
     getSchool(schoolId),
   ]);
   const att = await attendancePct(studentId, undefined, undefined, schoolId);

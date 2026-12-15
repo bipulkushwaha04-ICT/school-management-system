@@ -200,7 +200,8 @@ export async function GET(req: Request) {
         and(
           eq(enrollments.studentId, students.id),
           eq(enrollments.status, "active"),
-          eq(enrollments.schoolId, schoolId)
+          eq(enrollments.schoolId, schoolId),
+          sql`${enrollments.academicYearId} = (select id from academic_years where school_id = ${schoolId} and status = 'active' limit 1)`
         )
       )
       .leftJoin(classes, and(eq(classes.id, enrollments.classId), eq(classes.schoolId, schoolId)))
@@ -288,6 +289,9 @@ export async function GET(req: Request) {
           where enrollments.class_id = ${classes.id}
           and enrollments.school_id = ${schoolId}
           and enrollments.status = 'active'
+          and enrollments.student_id in (
+            select id from students where school_id = ${schoolId} and deleted_at is null
+          )
         )::int`,
       })
       .from(classes)

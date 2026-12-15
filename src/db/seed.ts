@@ -41,7 +41,7 @@ async function main() {
     process.exit(0);
   }
   if (count > 0) {
-    const tables = [S.sessions, S.auditLogs, S.notices, S.notes, S.marks, S.examSubjects, S.examinations, S.attendance, S.enrollments, S.classSubjects, S.parentChildren, S.users, S.academicYears, S.sections, S.classes, S.subjects, S.teachers, S.students, S.gradingScale, S.settings];
+    const tables = [S.feePayments, S.feeInvoiceItems, S.feeInvoices, S.feeStructures, S.feeCategories, S.sessions, S.auditLogs, S.notices, S.notes, S.marks, S.examSubjects, S.examinations, S.attendance, S.enrollments, S.classSubjects, S.parentChildren, S.users, S.academicYears, S.sections, S.classes, S.subjects, S.teachers, S.students, S.gradingScale, S.settings];
     for (const t of tables) await db.delete(t);
   }
   console.log("Seeding…");

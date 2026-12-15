@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { eq, and, sql, desc, gte, lte } from "drizzle-orm";
+import { eq, and, sql, desc, gte, lte, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import {
   students,
@@ -20,7 +20,7 @@ import {
   subjects,
 } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
-import { attendancePct, computeClassResults, fmtDate, todayStr, addDays, getScale } from "@/lib/grading";
+import { attendancePct, computeClassResults, fmtDate, todayStr, addDays, getScale, getSchool } from "@/lib/grading";
 import { currentSchoolId } from "@/lib/tenant";
 import { Stat, Donut, Badge, Icon, Empty, PageHead } from "@/components/ui";
 
@@ -31,7 +31,7 @@ export default async function DashboardPage() {
   const today = todayStr();
 
   if (user.role === "admin") return <AdminDash today={today} />;
-  if (user.role === "teacher") return <TeacherDash today={today} teacherId={user.teacherId!} userName={user.name} />;
+  if (user.role === "teacher") return <TeacherDash today={today} teacherId={user.teacherId!} userId={user.id} userName={user.name} />;
   if (user.role === "student") return <StudentDash studentId={user.studentId!} userName={user.name} today={today} />;
   return <ParentDash userId={user.id} userName={user.name} today={today} />;
 }
@@ -40,7 +40,12 @@ export default async function DashboardPage() {
 
 async function AdminDash({ today }: { today: string }) {
   const schoolId = await currentSchoolId();
-  const [activeYear] = await db.select().from(academicYears).where(and(eq(academicYears.status, "active"), eq(academicYears.schoolId, schoolId))).limit(1);
+  const now = new Date();
+  const [activeYear, school] = await Promise.all([
+    db.select().from(academicYears).where(and(eq(academicYears.status, "active"), eq(academicYears.schoolId, schoolId))).limit(1).then((r) => r[0]),
+    getSchool(schoolId),
+  ]);
+  const minAttendance = school.minAttendance;
   const [
     studentCount,
     teacherCount,
@@ -66,7 +71,7 @@ async function AdminDash({ today }: { today: string }) {
       .where(and(eq(examinations.status, "scheduled"), sql`${examinations.startDate} >= ${today}`, eq(examinations.schoolId, schoolId)))
       .orderBy(examinations.startDate)
       .limit(4),
-    db.select().from(notices).where(eq(notices.schoolId, schoolId)).orderBy(desc(notices.createdAt)).limit(4),
+    db.select().from(notices).where(and(eq(notices.schoolId, schoolId), sql`(${notices.expiresAt} is null or ${notices.expiresAt} > ${now.toISOString()})`)).orderBy(desc(notices.createdAt)).limit(4),
     db.select({ action: auditLogs.action, entity: auditLogs.entity, user: users.name, at: auditLogs.createdAt }).from(auditLogs).leftJoin(users, and(eq(users.id, auditLogs.userId), eq(users.schoolId, schoolId))).where(eq(auditLogs.schoolId, schoolId)).orderBy(desc(auditLogs.createdAt)).limit(6),
     db.select().from(examinations).where(and(sql`${examinations.endDate} <= ${today} and ${examinations.status} != 'published'`, eq(examinations.schoolId, schoolId))).orderBy(desc(examinations.endDate)).limit(3),
     getScale(schoolId),
@@ -110,7 +115,7 @@ async function AdminDash({ today }: { today: string }) {
         <Stat label="Total Students" value={studentCount[0].c} sub="All records on file" icon="cap" tone="green" />
         <Stat label="Teachers & Staff" value={teacherCount[0].c} sub="Active" icon="users" tone="blue" />
         <Stat label="Classes" value={classCount[0].c} sub="ECD – Grade 10" icon="book" tone="amber" />
-        <Stat label="Today's Attendance" value={totalMarked === 0 ? "Not marked" : `${pct}%`} sub={totalMarked === 0 ? "No attendance yet today" : `${present} present · ${absent} absent`} icon="clipboard" tone={pct >= 75 ? "green" : "red"} />
+        <Stat label="Today's Attendance" value={totalMarked === 0 ? "Not marked" : `${pct}%`} sub={totalMarked === 0 ? "No attendance yet today" : `${present} present · ${absent} absent`} icon="clipboard" tone={pct >= minAttendance ? "green" : "red"} />
       </div>
 
       <div className="grid lg:grid-cols-3 gap-3.5 mt-3.5">
@@ -262,8 +267,9 @@ async function AdminDash({ today }: { today: string }) {
 
 /* -------------------------------- TEACHER --------------------------------- */
 
-async function TeacherDash({ today, teacherId, userName }: { today: string; teacherId: number; userName: string }) {
+async function TeacherDash({ today, teacherId, userId, userName }: { today: string; teacherId: number; userId: number; userName: string }) {
   const schoolId = await currentSchoolId();
+  const now = new Date();
   const assignments = await db
     .select({
       className: classes.name,
@@ -282,17 +288,37 @@ async function TeacherDash({ today, teacherId, userName }: { today: string; teac
       .select({ examId: examSubjects.examId, examName: examinations.name, c: sql<number>`count(*)::int` })
       .from(examSubjects)
       .innerJoin(examinations, and(eq(examinations.id, examSubjects.examId), eq(examinations.schoolId, schoolId)))
+      .innerJoin(
+        classSubjects,
+        and(
+          eq(classSubjects.classId, examSubjects.classId),
+          eq(classSubjects.subjectId, examSubjects.subjectId),
+          eq(classSubjects.teacherId, teacherId),
+          eq(classSubjects.schoolId, schoolId),
+        ),
+      )
       .where(and(eq(examinations.status, "completed"), eq(examSubjects.schoolId, schoolId), sql`${examSubjects.id} not in (select m.exam_subject_id from marks m where m.school_id = ${schoolId})`))
       .groupBy(examSubjects.examId, examinations.name)
       .limit(3),
-    db.select().from(notes).where(and(eq(notes.uploadedById, teacherId), eq(notes.schoolId, schoolId))).orderBy(desc(notes.createdAt)).limit(4),
-    db.select().from(notices).where(eq(notices.schoolId, schoolId)).orderBy(desc(notices.createdAt)).limit(4),
+    db.select().from(notes).where(and(eq(notes.uploadedById, userId), eq(notes.schoolId, schoolId))).orderBy(desc(notes.createdAt)).limit(4),
+    db
+      .select()
+      .from(notices)
+      .where(
+        and(
+          eq(notices.schoolId, schoolId),
+          sql`(${notices.classId} is null or ${notices.classId} in (select class_id from class_subjects where teacher_id = ${teacherId} and school_id = ${schoolId}) or ${notices.publishedById} = ${userId})`,
+          sql`(${notices.expiresAt} is null or ${notices.expiresAt} > ${now.toISOString()})`,
+        ),
+      )
+      .orderBy(desc(notices.createdAt))
+      .limit(4),
     db
       .select({ section: sections.name, className: classes.name })
       .from(sections)
       .innerJoin(classes, and(eq(classes.id, sections.classId), eq(classes.schoolId, schoolId)))
       .where(and(eq(sections.schoolId, schoolId), sql`${sections.classId} in (select class_id from class_subjects where teacher_id = ${teacherId} and school_id = ${schoolId})`)),
-    db.select({ c: sql<number>`count(*)::int` }).from(attendance).where(and(eq(attendance.markedById, teacherId), eq(attendance.attDate, today), eq(attendance.schoolId, schoolId))),
+    db.select({ c: sql<number>`count(*)::int` }).from(attendance).where(and(eq(attendance.markedById, userId), eq(attendance.attDate, today), eq(attendance.schoolId, schoolId))),
   ]);
 
   const firstLast = userName.split(" ");
@@ -356,33 +382,80 @@ async function TeacherDash({ today, teacherId, userName }: { today: string; teac
 
 async function StudentDash({ studentId, userName, today }: { studentId: number; userName: string; today: string }) {
   const schoolId = await currentSchoolId();
-  const [student, enrollee, upExams, studentNotices, classNotes] = await Promise.all([
-    db.select().from(students).where(and(eq(students.id, studentId), eq(students.schoolId, schoolId))).limit(1),
+  const now = new Date();
+  const [school, student, enrollee, upExams, studentNotices, classNotes] = await Promise.all([
+    getSchool(schoolId),
+    db.select().from(students).where(and(eq(students.id, studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt))).limit(1),
     db
       .select({ className: classes.name, section: sections.name, rollNo: enrollments.rollNo, year: sql<string>`academic_years.name`, classId: classes.id })
       .from(enrollments)
       .innerJoin(classes, and(eq(classes.id, enrollments.classId), eq(classes.schoolId, schoolId)))
-      .innerJoin(sections, and(eq(sections.id, enrollments.sectionId), eq(sections.schoolId, schoolId)))
+      .leftJoin(sections, and(eq(sections.id, enrollments.sectionId), eq(sections.schoolId, schoolId)))
       .innerJoin(academicYears, and(eq(academicYears.id, enrollments.academicYearId), eq(academicYears.schoolId, schoolId)))
       .where(and(eq(enrollments.studentId, studentId), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId)))
       .limit(1),
-    db.select().from(examinations).where(and(eq(examinations.status, "scheduled"), sql`${examinations.startDate} >= ${today}`, eq(examinations.schoolId, schoolId))).orderBy(examinations.startDate).limit(3),
+    db
+      .select()
+      .from(examinations)
+      .where(
+        and(
+          eq(examinations.status, "scheduled"),
+          sql`${examinations.startDate} >= ${today}`,
+          eq(examinations.schoolId, schoolId),
+          sql`${examinations.id} in (
+            select exam_id from exam_subjects
+            where school_id = ${schoolId}
+              and class_id in (
+                select class_id from enrollments
+                where student_id = ${studentId} and school_id = ${schoolId} and status = 'active'
+              )
+          )`,
+        ),
+      )
+      .orderBy(examinations.startDate)
+      .limit(3),
     db
       .select()
       .from(notices)
-      .where(and(eq(notices.schoolId, schoolId), sql`${notices.classId} is null or ${notices.classId} in (select class_id from enrollments where student_id = ${studentId} and school_id = ${schoolId} and status = 'active')`))
+      .where(
+        and(
+          eq(notices.schoolId, schoolId),
+          sql`(${notices.expiresAt} is null or ${notices.expiresAt} > ${now.toISOString()})`,
+          sql`(${notices.classId} is null or exists (
+            select 1 from enrollments e
+            where e.student_id = ${studentId}
+              and e.school_id = ${schoolId}
+              and e.status = 'active'
+              and e.class_id = ${notices.classId}
+              and (${notices.sectionId} is null or e.section_id = ${notices.sectionId})
+          ))`,
+        ),
+      )
       .orderBy(desc(notices.createdAt))
       .limit(4),
     db
       .select()
       .from(notes)
-      .where(and(eq(notes.schoolId, schoolId), sql`${notes.classId} in (select class_id from enrollments where student_id = ${studentId} and school_id = ${schoolId} and status = 'active')`))
+      .where(
+        and(
+          eq(notes.schoolId, schoolId),
+          sql`(${notes.classId} is null or exists (
+            select 1 from enrollments e
+            where e.student_id = ${studentId}
+              and e.school_id = ${schoolId}
+              and e.status = 'active'
+              and e.class_id = ${notes.classId}
+              and (${notes.sectionId} is null or e.section_id = ${notes.sectionId})
+          ))`,
+        ),
+      )
       .orderBy(desc(notes.createdAt))
       .limit(4),
   ]);
 
   const s = student[0];
   const e = enrollee[0];
+  const minAttendance = school.minAttendance;
   const att = await attendancePct(studentId, undefined, undefined, schoolId);
   const [latestExam] = await db
     .select({ name: examinations.name, id: examinations.id, endDate: examinations.endDate })
@@ -401,9 +474,9 @@ async function StudentDash({ studentId, userName, today }: { studentId: number; 
 
   return (
     <>
-      <PageHead title={`Hello, ${s?.name ?? userName}`} sub={e ? `${e.className} – ${e.section} · Roll no. ${e.rollNo ?? "—"} · ${e.year}` : "Student workspace"} />
+      <PageHead title={`Hello, ${s?.name ?? userName}`} sub={e ? `${e.className}${e.section ? ` – ${e.section}` : ""} · Roll no. ${e.rollNo ?? "—"} · ${e.year}` : "Student workspace"} />
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5">
-        <Stat label="Attendance" value={`${att.pct}%`} sub={`${att.present} present of ${att.total} days`} icon="clipboard" tone={att.pct >= 75 ? "green" : "red"} />
+        <Stat label="Attendance" value={`${att.pct}%`} sub={`${att.present} present of ${att.total} days`} icon="clipboard" tone={att.pct >= minAttendance ? "green" : "red"} />
         <Stat label="Latest GPA" value={gpaDisplay} sub={latestExam?.name ?? "No published result"} icon="file" tone="blue" />
         <Stat label="Admission No." value={s?.admissionNo ?? "—"} sub={s?.fatherName ? `S/O ${s.fatherName}` : undefined} icon="cap" tone="amber" />
         <Stat label="Upcoming Exams" value={upExams.length} sub={upExams[0] ? upExams[0].name : "None scheduled"} icon="calendar" tone="green" />
@@ -413,7 +486,7 @@ async function StudentDash({ studentId, userName, today }: { studentId: number; 
         <div className="card p-5">
           <h3 className="font-bold text-sm text-ink mb-4">My attendance</h3>
           <div className="flex justify-center">
-            <Donut value={att.pct} label="present" size={120} />
+            <Donut value={att.pct} label="present" size={120} color={att.pct >= minAttendance ? "#1d5c3f" : "#b23a2f"} />
           </div>
           <div className="grid grid-cols-3 gap-2 mt-4 text-center">
             <div className="rounded-lg bg-forest-mist py-2"><div className="font-extrabold text-forest">{att.present}</div><div className="text-[10px] font-bold uppercase text-muted">Present</div></div>
@@ -478,13 +551,36 @@ async function StudentDash({ studentId, userName, today }: { studentId: number; 
 
 async function ParentDash({ userId, userName, today }: { userId: number; userName: string; today: string }) {
   const schoolId = await currentSchoolId();
-  const children = await db
-    .select({ id: students.id, name: students.name, admissionNo: students.admissionNo })
-    .from(parentChildren)
-    .innerJoin(students, and(eq(students.id, parentChildren.studentId), eq(students.schoolId, schoolId)))
-    .where(and(eq(parentChildren.userId, userId), eq(parentChildren.schoolId, schoolId)));
+  const now = new Date();
+  const [school, children] = await Promise.all([
+    getSchool(schoolId),
+    db
+      .select({ id: students.id, name: students.name, admissionNo: students.admissionNo })
+      .from(parentChildren)
+      .innerJoin(students, and(eq(students.id, parentChildren.studentId), eq(students.schoolId, schoolId), sql`${students.deletedAt} is null`))
+      .where(and(eq(parentChildren.userId, userId), eq(parentChildren.schoolId, schoolId))),
+  ]);
+  const minAttendance = school.minAttendance;
 
-  const parentNotices = await db.select().from(notices).where(and(eq(notices.schoolId, schoolId), sql`${notices.classId} is null`)).orderBy(desc(notices.createdAt)).limit(5);
+  const parentNotices = await db
+    .select()
+    .from(notices)
+    .where(
+      and(
+        eq(notices.schoolId, schoolId),
+        sql`(${notices.expiresAt} is null or ${notices.expiresAt} > ${now.toISOString()})`,
+        sql`(${notices.classId} is null or exists (
+          select 1 from enrollments e
+          where e.school_id = ${schoolId}
+            and e.status = 'active'
+            and e.student_id in (select student_id from parent_children where user_id = ${userId} and school_id = ${schoolId})
+            and e.class_id = ${notices.classId}
+            and (${notices.sectionId} is null or e.section_id = ${notices.sectionId})
+        ))`,
+      ),
+    )
+    .orderBy(desc(notices.createdAt))
+    .limit(5);
 
   return (
     <>
@@ -496,7 +592,7 @@ async function ParentDash({ userId, userName, today }: { userId: number; userNam
       ) : (
         <div className="grid md:grid-cols-2 gap-3.5">
           {children.map((c) => (
-            <ParentChildCard key={c.id} childId={c.id} name={c.name} admissionNo={c.admissionNo} today={today} />
+            <ParentChildCard key={c.id} childId={c.id} name={c.name} admissionNo={c.admissionNo} today={today} minAttendance={minAttendance} />
           ))}
         </div>
       )}
@@ -522,13 +618,13 @@ async function ParentDash({ userId, userName, today }: { userId: number; userNam
   );
 }
 
-async function ParentChildCard({ childId, name, admissionNo, today }: { childId: number; name: string; admissionNo: string; today: string }) {
+async function ParentChildCard({ childId, name, admissionNo, today, minAttendance }: { childId: number; name: string; admissionNo: string; today: string; minAttendance: number }) {
   const schoolId = await currentSchoolId();
   const [e] = await db
     .select({ className: classes.name, section: sections.name, rollNo: enrollments.rollNo, classId: classes.id })
     .from(enrollments)
     .innerJoin(classes, and(eq(classes.id, enrollments.classId), eq(classes.schoolId, schoolId)))
-    .innerJoin(sections, and(eq(sections.id, enrollments.sectionId), eq(sections.schoolId, schoolId)))
+    .leftJoin(sections, and(eq(sections.id, enrollments.sectionId), eq(sections.schoolId, schoolId)))
     .where(and(eq(enrollments.studentId, childId), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId)))
     .limit(1);
   const att = await attendancePct(childId, undefined, undefined, schoolId);
@@ -551,11 +647,11 @@ async function ParentChildCard({ childId, name, admissionNo, today }: { childId:
         <span className="w-11 h-11 rounded-full bg-forest text-white flex items-center justify-center font-extrabold">{name[0]}</span>
         <div>
           <div className="font-bold text-ink">{name}</div>
-          <div className="text-xs text-muted">{admissionNo} · {e ? `${e.className} – ${e.section}` : "Not enrolled"}</div>
+          <div className="text-xs text-muted">{admissionNo} · {e ? `${e.className}${e.section ? ` – ${e.section}` : ""}` : "Not enrolled"}</div>
         </div>
       </div>
       <div className="flex items-center justify-between">
-        <Donut value={att.pct} size={84} label="attendance" color={att.pct >= 75 ? "#1d5c3f" : "#b23a2f"} />
+        <Donut value={att.pct} size={84} label="attendance" color={att.pct >= minAttendance ? "#1d5c3f" : "#b23a2f"} />
         <div className="text-right space-y-1.5">
           <div><span className="text-xs text-muted">Latest GPA</span><div className="font-extrabold text-lg text-forest">{gpa}</div></div>
           <Link href={`/results?student=${childId}`} className="text-xs font-bold text-forest hover:underline">View marksheets →</Link>

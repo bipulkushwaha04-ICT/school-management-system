@@ -23,6 +23,10 @@ export async function addSubject(formData: FormData) {
     await flashTo("/subjects", "Subject name and code are required.", true);
   }
 
+  if (name.length > 100) {
+    await flashTo("/subjects", "Subject name cannot exceed 100 characters.", true);
+  }
+
   if (code.length > 10) {
     await flashTo("/subjects", "Subject code cannot exceed 10 characters.", true);
   }
@@ -73,8 +77,21 @@ export async function updateSubject(formData: FormData) {
     await flashTo("/subjects", "Please provide valid subject details.", true);
   }
 
+  if (name.length > 100) {
+    await flashTo("/subjects", "Subject name cannot exceed 100 characters.", true);
+  }
+
   if (code.length > 10) {
     await flashTo("/subjects", "Subject code cannot exceed 10 characters.", true);
+  }
+
+  const [existingSubject] = await db
+    .select({ id: subjects.id })
+    .from(subjects)
+    .where(and(eq(subjects.id, id), eq(subjects.schoolId, schoolId)))
+    .limit(1);
+  if (!existingSubject) {
+    await flashTo("/subjects", "Subject not found.", true);
   }
 
   const duplicateName = await db

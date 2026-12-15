@@ -40,7 +40,7 @@ export default async function MarksheetPage({
   const examId = Number(sp.exam ?? 0);
   const studentId = Number(sp.student ?? 0);
 
-  if (!examId || !studentId) notFound();
+  if (!Number.isSafeInteger(examId) || examId <= 0 || !Number.isSafeInteger(studentId) || studentId <= 0) notFound();
 
   if (user.role === "student" && user.studentId !== studentId) {
     redirect("/results");
@@ -48,8 +48,16 @@ export default async function MarksheetPage({
 
   if (user.role === "parent") {
     const link = await db
-      .select()
+      .select({ id: parentChildren.id })
       .from(parentChildren)
+      .innerJoin(
+        students,
+        and(
+          eq(students.id, parentChildren.studentId),
+          eq(students.schoolId, schoolId),
+          isNull(students.deletedAt),
+        ),
+      )
       .where(
         and(
           eq(parentChildren.userId, user.id),
@@ -88,6 +96,7 @@ export default async function MarksheetPage({
     .limit(1);
 
   if (!student) notFound();
+  if (student.deletedAt && user.role !== "admin") notFound();
 
   const examSubjectsOf = await db
     .select({
@@ -108,8 +117,8 @@ export default async function MarksheetPage({
       rollNo: enrollments.rollNo,
     })
     .from(enrollments)
-    .innerJoin(classes, eq(classes.id, enrollments.classId))
-    .innerJoin(sections, eq(sections.id, enrollments.sectionId))
+    .innerJoin(classes, and(eq(classes.id, enrollments.classId), eq(classes.schoolId, schoolId)))
+    .leftJoin(sections, and(eq(sections.id, enrollments.sectionId), eq(sections.schoolId, schoolId)))
     .where(
       and(
         eq(enrollments.studentId, studentId),
@@ -120,9 +129,11 @@ export default async function MarksheetPage({
             )
           : undefined,
         eq(enrollments.academicYearId, exam.exam.academicYearId),
+        inArray(enrollments.status, ["active", "promoted"]),
         eq(enrollments.schoolId, schoolId),
       ),
     )
+    .orderBy(sql`case when ${enrollments.status} = 'active' then 0 else 1 end`)
     .limit(1);
   const classId = enr?.classId ?? null;
 
@@ -148,7 +159,7 @@ export default async function MarksheetPage({
     .from(classSubjects)
     .leftJoin(
       teachers,
-      eq(teachers.id, classSubjects.teacherId),
+      and(eq(teachers.id, classSubjects.teacherId), eq(teachers.schoolId, schoolId)),
     )
     .where(
       and(

@@ -13,11 +13,17 @@ export async function saveTeacher(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
-  const id = formData.get("id") ? Number(formData.get("id")) : null;
+  const rawId = formData.get("id");
+  const id = rawId ? Number(rawId) : null;
   const name = String(formData.get("name") ?? "").trim();
   const employeeNo = String(formData.get("employeeNo") ?? "").trim();
+  if (rawId && (!Number.isInteger(id) || id! <= 0)) await flashTo("/teachers", "Invalid teacher record.", true);
   if (!name) await flashTo("/teachers", "Teacher name is required.", true);
   if (!employeeNo) await flashTo("/teachers", "Employee no. is required.", true);
+  if (id) {
+    const [existing] = await db.select({ id: teachers.id }).from(teachers).where(and(eq(teachers.id, id), eq(teachers.schoolId, schoolId))).limit(1);
+    if (!existing) await flashTo("/teachers", "Teacher record was not found.", true);
+  }
   const dup = await db
     .select({ id: teachers.id })
     .from(teachers)
@@ -53,9 +59,14 @@ export async function deleteTeacher(formData: FormData) {
   const schoolId = await currentSchoolId();
   const id = Number(formData.get("id"));
   const [row] = await db.select().from(teachers).where(and(eq(teachers.id, id), eq(teachers.schoolId, schoolId))).limit(1);
+  if (!row) await flashTo("/teachers", "Teacher record was not found.", true);
   await db.update(teachers).set({ status: "inactive" }).where(and(eq(teachers.id, id), eq(teachers.schoolId, schoolId)));
-  await logAudit(user.id, "Deactivated teacher", "teacher", id, row?.name);
-  await flashTo("/teachers", "Teacher deactivated (records preserved).");
+  await db
+    .update(classSubjects)
+    .set({ teacherId: null, isClassTeacher: false })
+    .where(and(eq(classSubjects.teacherId, id), eq(classSubjects.schoolId, schoolId)));
+  await logAudit(user.id, "Deactivated teacher", "teacher", id, row.name);
+  await flashTo("/teachers", "Teacher deactivated and class assignments removed (records preserved).");
 }
 
 export async function reactivateTeacher(formData: FormData) {
@@ -63,6 +74,8 @@ export async function reactivateTeacher(formData: FormData) {
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
   const id = Number(formData.get("id"));
+  const [row] = await db.select({ id: teachers.id }).from(teachers).where(and(eq(teachers.id, id), eq(teachers.schoolId, schoolId))).limit(1);
+  if (!row) await flashTo("/teachers", "Teacher record was not found.", true);
   await db.update(teachers).set({ status: "active" }).where(and(eq(teachers.id, id), eq(teachers.schoolId, schoolId)));
   await logAudit(user.id, "Reactivated teacher", "teacher", id);
   await flashTo("/teachers", "Teacher re-activated.");

@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { db } from "@/db";
 import { users, sessions, students, schools } from "@/db/schema";
-import { createSession, destroySession, hashPassword, logAudit, requireUser, verifyPassword } from "@/lib/auth";
+import { createSession, destroySession, getSessionUser, hashPassword, logAudit, verifyPassword } from "@/lib/auth";
 import { isPlatformAdminUser } from "@/lib/platform-identity";
 
 const DUMMY_HASH = hashPassword("timing-equaliser-not-a-real-password");
@@ -79,22 +79,24 @@ export async function logout() {
 }
 
 export async function changePassword(formData: FormData) {
-  const user = await requireUser();
+  const user = await getSessionUser();
+  if (!user) redirect("/login");
 
+  const back = isPlatformAdminUser(user) ? "/superadmin/profile" : "/profile";
   const current = String(formData.get("current") ?? "");
   const next = String(formData.get("next") ?? "");
   const confirm = String(formData.get("confirm") ?? "");
 
-  if (next.length < 8) {
-    await flashTo("/profile", "New password must be at least 8 characters.", true);
+  if (next.length < 8 || next.length > 256) {
+    await flashTo(back, "New password must be between 8 and 256 characters.", true);
   }
 
   if (next !== confirm) {
-    await flashTo("/profile", "New passwords do not match.", true);
+    await flashTo(back, "New passwords do not match.", true);
   }
 
   if (current === next) {
-    await flashTo("/profile", "Your new password must be different from your current password.", true);
+    await flashTo(back, "Your new password must be different from your current password.", true);
   }
 
   const rows = await db
@@ -106,7 +108,7 @@ export async function changePassword(formData: FormData) {
   const account = rows[0];
 
   if (!account || !verifyPassword(current, account.passwordHash)) {
-    await flashTo("/profile", "Current password is incorrect.", true);
+    await flashTo(back, "Current password is incorrect.", true);
   }
 
   await db
@@ -132,7 +134,7 @@ export async function changePassword(formData: FormData) {
   await logAudit(user.id, "Password changed", "user", user.id);
 
   await flashTo(
-    "/profile",
+    back,
     "Password updated successfully. Other devices have been signed out."
   );
 }

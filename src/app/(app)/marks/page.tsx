@@ -1,5 +1,5 @@
 
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and, sql, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { examinations, examSubjects, classes, subjects, students, enrollments, classSubjects, marks, academicYears } from "@/db/schema";
 import { requireUser, requireRole, logAudit } from "@/lib/auth";
@@ -46,10 +46,11 @@ export async function submitMarks(formData: FormData) {
   }
 
   const allowedRows = sub.exam.classId === 0
-    ? await db.select({ studentId: enrollments.studentId }).from(enrollments).where(and(eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId)))
+    ? await db.select({ studentId: enrollments.studentId }).from(enrollments).innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt))).where(and(eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId)))
     : await db
         .select({ studentId: enrollments.studentId })
         .from(enrollments)
+        .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
         .where(and(eq(enrollments.classId, sub.exam.classId), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId)));
   const allowedStudentIds = new Set(allowedRows.map((r) => r.studentId));
 
@@ -61,7 +62,7 @@ export async function submitMarks(formData: FormData) {
     const text = raw == null ? "" : String(raw).trim();
     if (text === "") return null;
     const n = Number(text);
-    return Number.isFinite(n) ? Math.round(n) : Number.NaN;
+    return Number.isInteger(n) ? n : Number.NaN;
   };
 
   const rowsToSave: { examSubjectId: number; studentId: number; theory: number; practical: number; schoolId: number }[] = [];
@@ -151,7 +152,7 @@ export default async function MarksPage({ searchParams }: { searchParams: Promis
       year: sql<string>`academic_years.name`
     })
     .from(examinations)
-    .innerJoin(academicYears, eq(academicYears.id, examinations.academicYearId))
+    .innerJoin(academicYears, and(eq(academicYears.id, examinations.academicYearId), eq(academicYears.schoolId, schoolId)))
     .where(and(sql`${examinations.status} != 'published'`, eq(examinations.schoolId, schoolId)))
     .orderBy(examinations.id);
 
@@ -185,8 +186,8 @@ export default async function MarksPage({ searchParams }: { searchParams: Promis
         passMarks: examSubjects.passMarks
       })
       .from(examSubjects)
-      .innerJoin(classes, eq(classes.id, examSubjects.classId))
-      .innerJoin(subjects, eq(subjects.id, examSubjects.subjectId))
+      .innerJoin(classes, and(eq(classes.id, examSubjects.classId), eq(classes.schoolId, schoolId)))
+      .innerJoin(subjects, and(eq(subjects.id, examSubjects.subjectId), eq(subjects.schoolId, schoolId)))
       .where(and(eq(examSubjects.examId, activeExam.id), eq(examSubjects.schoolId, schoolId)))
       .orderBy(classes.sortOrder, subjects.name);
 
@@ -203,7 +204,9 @@ export default async function MarksPage({ searchParams }: { searchParams: Promis
         passMarks: b.passMarks
       }));
     } else {
-      const assigned = await db.select().from(classSubjects).where(and(eq(classSubjects.teacherId, user.teacherId!), eq(classSubjects.schoolId, schoolId)));
+      const assigned = user.teacherId
+        ? await db.select().from(classSubjects).where(and(eq(classSubjects.teacherId, user.teacherId), eq(classSubjects.schoolId, schoolId)))
+        : [];
       const key = new Set(assigned.map((a) => `${a.classId}:${a.subjectId}`));
 
       subRows = base
@@ -236,7 +239,7 @@ export default async function MarksPage({ searchParams }: { searchParams: Promis
       roster = await db
         .select({ student: students, rollNo: enrollments.rollNo })
         .from(enrollments)
-        .innerJoin(students, eq(students.id, enrollments.studentId))
+        .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
         .where(and(eq(enrollments.classId, cRow.classId), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId)))
         .orderBy(enrollments.rollNo);
 

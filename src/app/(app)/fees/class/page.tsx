@@ -1,4 +1,4 @@
-﻿import { and, eq, inArray } from "drizzle-orm";
+﻿import { and, eq, inArray, isNull } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
 import {
@@ -80,7 +80,7 @@ export default async function ClassFeeStatusPage() {
       rollNo: enrollments.rollNo,
     })
     .from(enrollments)
-    .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId)))
+    .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
     .innerJoin(classes, and(eq(classes.id, enrollments.classId), eq(classes.schoolId, schoolId)))
     .innerJoin(academicYears, and(eq(academicYears.id, enrollments.academicYearId), eq(academicYears.schoolId, schoolId)))
     .where(

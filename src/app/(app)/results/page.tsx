@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { eq, and, sql, desc } from "drizzle-orm";
+import { eq, and, sql, desc, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import {
   examinations,
@@ -26,20 +26,28 @@ export async function setExamStatus(formData: FormData) {
   const schoolId = await currentSchoolId();
   const id = Number(formData.get("id"));
   const status = String(formData.get("status"));
+  if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/results", "Invalid examination.", true);
   if (!["scheduled", "completed", "published"].includes(status)) await flashTo("/results", "Invalid status.", true);
+  const [row] = await db.select().from(examinations).where(and(eq(examinations.id, id), eq(examinations.schoolId, schoolId))).limit(1);
+  if (!row) await flashTo("/results", "Examination not found in your school.", true);
   if (status === "published") {
+    const [configured] = await db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(examSubjects)
+      .where(and(eq(examSubjects.examId, id), eq(examSubjects.schoolId, schoolId)));
+    if (configured.c === 0) {
+      await flashTo(`/results?exam=${id}`, "Cannot publish: configure at least one subject and enter its marks first.", true);
+    }
     // warn if marks are incomplete anywhere
     const missing = await db
       .select({ c: sql<number>`count(*)::int` })
       .from(examSubjects)
-      .where(and(eq(examSubjects.examId, id), sql`${examSubjects.id} not in (select m.exam_subject_id from marks m)`, eq(examSubjects.schoolId, schoolId)));
+      .where(and(eq(examSubjects.examId, id), sql`${examSubjects.id} not in (select m.exam_subject_id from marks m where m.school_id = ${schoolId})`, eq(examSubjects.schoolId, schoolId)));
     if (missing[0].c > 0) {
       await flashTo(`/results?exam=${id}`, `Cannot publish: ${missing[0].c} subject group(s) have no marks entered at all. Enter marks first.`, true);
       return;
     }
   }
-  const [row] = await db.select().from(examinations).where(and(eq(examinations.id, id), eq(examinations.schoolId, schoolId))).limit(1);
-  if (!row) await flashTo("/results", "Examination not found in your school.", true);
   await db.update(examinations).set({ status }).where(and(eq(examinations.id, id), eq(examinations.schoolId, schoolId)));
   await logAudit(user.id, status === "published" ? "Published results" : "Changed exam status", "exam", id, `${row?.name} → ${status}`);
   await flashTo(`/results?exam=${id}`, status === "published" ? "Results published — marks are now locked." : `Examination status set to “${status}”.`);
@@ -60,7 +68,7 @@ export default async function ResultsPage({ searchParams }: { searchParams: Prom
     db
       .select({ id: examinations.id, name: examinations.name, status: examinations.status, endDate: examinations.endDate, year: sql<string>`academic_years.name` })
       .from(examinations)
-      .innerJoin(academicYears, eq(academicYears.id, examinations.academicYearId))
+      .innerJoin(academicYears, and(eq(academicYears.id, examinations.academicYearId), eq(academicYears.schoolId, schoolId)))
       .where(eq(examinations.schoolId, schoolId))
       .orderBy(desc(examinations.id)),
     db.select().from(classes).where(eq(classes.schoolId, schoolId)).orderBy(classes.sortOrder),
@@ -72,12 +80,12 @@ export default async function ResultsPage({ searchParams }: { searchParams: Prom
   // restrict classes for teacher
   let classList = allClasses;
   if (user.role === "teacher") {
-    if (exam) {
+    if (exam && user.teacherId) {
       const mine = await db
         .select({ classId: examSubjects.classId })
         .from(examSubjects)
         .innerJoin(classSubjects, and(eq(classSubjects.classId, examSubjects.classId), eq(classSubjects.subjectId, examSubjects.subjectId)))
-        .where(and(eq(examSubjects.examId, exam.id), eq(examSubjects.schoolId, schoolId), eq(classSubjects.teacherId, user.teacherId!), eq(classSubjects.schoolId, schoolId)));
+        .where(and(eq(examSubjects.examId, exam.id), eq(examSubjects.schoolId, schoolId), eq(classSubjects.teacherId, user.teacherId), eq(classSubjects.schoolId, schoolId)));
       const ids = new Set(mine.map((m) => m.classId));
       classList = allClasses.filter((c) => ids.has(c.id));
     } else {
@@ -101,14 +109,14 @@ export default async function ResultsPage({ searchParams }: { searchParams: Prom
             <select name="exam" defaultValue={exam?.id ?? ""} className="inp">
               {exams.map((e) => (
                 <option key={e.id} value={e.id}>
-                  {e.name} ? {e.year} ({e.status})
+                  {e.name} · {e.year} ({e.status})
                 </option>
               ))}
             </select>
           </Field>
           <Field label="Class">
             <select name="classId" defaultValue={classId ?? ""} className="inp">
-              {classList.length === 0 && <option value="">? no classes ?</option>}
+              {classList.length === 0 && <option value="">— no classes —</option>}
               {classList.map((c) => (
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
@@ -233,7 +241,7 @@ async function MyResults({ studentId, userId, initialStudent, schoolId }: { stud
     children = await db
       .select({ id: students.id, name: students.name })
       .from(parentChildren)
-      .innerJoin(students, eq(students.id, parentChildren.studentId))
+      .innerJoin(students, and(eq(students.id, parentChildren.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
       .where(and(eq(parentChildren.userId, userId), eq(parentChildren.schoolId, schoolId)));
     effStudent = initialStudent && children.find((c) => c.id === initialStudent) ? initialStudent : children[0]?.id ?? null;
   }

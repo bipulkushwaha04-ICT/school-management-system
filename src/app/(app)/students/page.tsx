@@ -7,7 +7,7 @@ import { requireUser, requireRole, logAudit } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
 import { PageHead, Badge, FormModal, ModalCancel, Field, ConfirmButton, Icon, Empty } from "@/components/ui";
-import { todayStr } from "@/lib/grading";
+import { todayStr, getSchool } from "@/lib/grading";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +28,17 @@ export async function saveStudent(formData: FormData) {
 
   if (!name) await flashTo("/students", "Student name is required.", true);
   if (!admissionNo) await flashTo("/students", "Admission number is required.", true);
+  if (id !== null && (!Number.isInteger(id) || id <= 0)) {
+    await flashTo("/students", "Invalid student record.", true);
+  }
+  if (id !== null) {
+    const [existing] = await db
+      .select({ id: students.id })
+      .from(students)
+      .where(and(eq(students.id, id), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
+      .limit(1);
+    if (!existing) await flashTo("/students", "Student record was not found.", true);
+  }
 
   // Check duplicate admission numbers.
   const dup = await db
@@ -149,10 +160,14 @@ export async function saveStudent(formData: FormData) {
   }
 
   // Prepare student personal information.
+  const dob = s(formData.get("dob"));
+  const admissionDate = s(formData.get("admissionDate"));
+  if (!validDateValue(dob)) await flashTo("/students", "Enter a valid date of birth.", true);
+  if (!validDateValue(admissionDate)) await flashTo("/students", "Enter a valid admission date.", true);
   const data = {
     name,
     admissionNo,
-    dob: s(formData.get("dob")),
+    dob,
     gender: s(formData.get("gender")),
     address: s(formData.get("address")),
     contact: s(formData.get("contact")),
@@ -213,9 +228,7 @@ export async function saveStudent(formData: FormData) {
         ...enrollmentData,
         academicYearId,
         schoolId,
-        admissionDate:
-          s(formData.get("admissionDate")) ??
-          todayStr(),
+        admissionDate: admissionDate ?? todayStr(),
         status: "active",
       });
     }
@@ -242,8 +255,14 @@ export async function deleteStudent(formData: FormData) {
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
   const id = Number(formData.get("id"));
-  const [row] = await db.select().from(students).where(and(eq(students.id, id), eq(students.schoolId, schoolId))).limit(1);
+  if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/students", "Invalid student record.", true);
+  const [row] = await db.select().from(students).where(and(eq(students.id, id), eq(students.schoolId, schoolId), isNull(students.deletedAt))).limit(1);
+  if (!row) await flashTo("/students", "Student record was not found.", true);
   await db.update(students).set({ deletedAt: new Date() }).where(and(eq(students.id, id), eq(students.schoolId, schoolId)));
+  await db
+    .update(enrollments)
+    .set({ status: "inactive" })
+    .where(and(eq(enrollments.studentId, id), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId)));
   const linkedUsers = await db.select({ userId: users.id }).from(users).where(and(eq(users.studentId, id), eq(users.schoolId, schoolId)));
   if (linkedUsers.length > 0) {
     await db.delete(sessions).where(inArray(sessions.userId, linkedUsers.map((u) => u.userId)));
@@ -258,7 +277,12 @@ function s(v: FormDataEntryValue | null) {
 }
 function n(v: FormDataEntryValue | null) {
   const str = String(v ?? "").trim();
-  return str === "" || isNaN(Number(str)) ? null : Number(str);
+  if (str === "") return null;
+  const num = Number(str);
+  return Number.isFinite(num) ? num : Number.NaN;
+}
+function validDateValue(value: string | null) {
+  return value === null || (/^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime()));
 }
 
 /* ----------------------------------- Page ----------------------------------- */
@@ -276,7 +300,7 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
   const sectionId = sp.sectionId ? Number(sp.sectionId) : null;
   const gender = sp.gender ? String(sp.gender) : null;
 
-  const [allClasses, allSections, yearRow, base] = await (async () => {
+  const [allClasses, allSections, yearRow, base, school] = await (async () => {
     const [allClasses, allSections, yearRow] = await Promise.all([
       db.select().from(classes).where(eq(classes.schoolId, schoolId)).orderBy(classes.sortOrder),
       db.select().from(sections).where(eq(sections.schoolId, schoolId)),
@@ -291,6 +315,7 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
         section: sections.name,
         sectionId: sections.id,
         rollNo: enrollments.rollNo,
+        admissionDate: enrollments.admissionDate,
       })
       .from(students)
       .leftJoin(enrollments, and(eq(enrollments.studentId, students.id), eq(enrollments.status, "active"), eq(enrollments.academicYearId, year), eq(enrollments.schoolId, schoolId)))
@@ -298,23 +323,28 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
       .leftJoin(sections, and(eq(sections.id, enrollments.sectionId), eq(sections.schoolId, schoolId)))
       .where(and(isNull(students.deletedAt), eq(students.schoolId, schoolId)))
       .orderBy(students.name);
-    return [allClasses, allSections, yearRow, base];
+    return [allClasses, allSections, yearRow, base, await getSchool(schoolId)];
   })();
   const activeYear = yearRow[0];
+  const minAttendance = school.minAttendance;
 
   let visibleBase = base;
-  if (user.role === "teacher" && user.teacherId) {
-    const assigned = await db
-      .select({ classId: classSubjects.classId })
-      .from(classSubjects)
-      .where(
-        and(
-          eq(classSubjects.teacherId, user.teacherId),
-          eq(classSubjects.schoolId, schoolId),
-        ),
-      );
-    const assignedClasses = new Set(assigned.map((row) => row.classId));
-    visibleBase = base.filter((row) => row.classId !== null && assignedClasses.has(row.classId));
+  if (user.role === "teacher") {
+    if (!user.teacherId) {
+      visibleBase = [];
+    } else {
+      const assigned = await db
+        .select({ classId: classSubjects.classId })
+        .from(classSubjects)
+        .where(
+          and(
+            eq(classSubjects.teacherId, user.teacherId),
+            eq(classSubjects.schoolId, schoolId),
+          ),
+        );
+      const assignedClasses = new Set(assigned.map((row) => row.classId));
+      visibleBase = base.filter((row) => row.classId !== null && assignedClasses.has(row.classId));
+    }
   }
 
   let rows = visibleBase.filter((r) => {
@@ -411,17 +441,17 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
                         </Link>
                       </td>
                       <td className="text-inksoft font-mono text-xs">{r.student.admissionNo}</td>
-                      <td>{r.className ? `${r.className} – ${r.section}` : <span className="text-muted">Not enrolled</span>}</td>
+                      <td>{r.className ? `${r.className}${r.section ? ` – ${r.section}` : ""}` : <span className="text-muted">Not enrolled</span>}</td>
                       <td>{r.rollNo ?? "—"}</td>
                       <td className="text-inksoft">{r.student.fatherName ?? "—"}</td>
                       <td>
-                        {pct == null ? <span className="text-muted">—</span> : <span className={`font-bold ${pct >= 75 ? "text-forest" : "text-danger"}`}>{pct}%</span>}
+                        {pct == null ? <span className="text-muted">—</span> : <span className={`font-bold ${pct >= minAttendance ? "text-forest" : "text-danger"}`}>{pct}%</span>}
                       </td>
                       <td>{r.className ? <Badge tone="green">Active</Badge> : <Badge tone="gray">Unassigned</Badge>}</td>
                       {isAdmin && (
                         <td className="text-right whitespace-nowrap">
                           <FormModal title={`Edit — ${r.student.name}`} btnClass="btn-ghost btn-sm" icon="edit" label="Edit" wide>
-                            <StudentForm classes={allClasses} sections={allSections} student={r.student} classId={r.classId} sectionId={r.sectionId} rollNo={r.rollNo} />
+                            <StudentForm classes={allClasses} sections={allSections} student={r.student} classId={r.classId} sectionId={r.sectionId} rollNo={r.rollNo} admissionDate={r.admissionDate} />
                           </FormModal>
                           <span className="inline-block w-1" />
                           <ConfirmButton
@@ -455,6 +485,7 @@ export function StudentForm({
   classId,
   sectionId,
   rollNo,
+  admissionDate,
 }: {
   classes: { id: number; name: string }[];
   sections: { id: number; classId: number; name: string }[];
@@ -462,6 +493,7 @@ export function StudentForm({
   classId?: number | null;
   sectionId?: number | null;
   rollNo?: number | null;
+  admissionDate?: string | null;
 }) {
   return (
     <form action={saveStudent} className="grid grid-cols-2 gap-3.5">
@@ -495,7 +527,7 @@ export function StudentForm({
         <input name="rollNo" type="number" min="1" defaultValue={rollNo ?? ""} className="inp" />
       </Field>
       <Field label="Admission date">
-        <input name="admissionDate" type="date" defaultValue={student?.admissionDate ?? todayStr()} className="inp" />
+        <input name="admissionDate" type="date" defaultValue={admissionDate ?? student?.admissionDate ?? todayStr()} className="inp" />
       </Field>
       <Field label="Blood group">
         <select name="bloodGroup" defaultValue={student?.bloodGroup ?? ""} className="inp">

@@ -68,17 +68,22 @@ export async function saveNote(formData: FormData) {
 export async function deleteNote(formData: FormData) {
   "use server";
   const user = await requireUser();
+  if (user.role === "student" || user.role === "parent") {
+    await flashTo("/dashboard", "Not permitted.", true);
+  }
   const schoolId = await currentSchoolId();
   const id = Number(formData.get("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/notes", "Invalid note.", true);
   const [row] = await db.select().from(notes).where(and(eq(notes.id, id), eq(notes.schoolId, schoolId))).limit(1);
-  if (!row) return;
+  if (!row) await flashTo("/notes", "Note was not found.", true);
   if (user.role !== "admin" && row.uploadedById !== user.id) await flashTo("/notes", "You can only delete your own notes.", true);
   if (row.url && row.url.startsWith("/uploads/")) {
     try {
       const fs = await import("fs");
       const path = await import("path");
-      const full = path.join(process.cwd(), "public", row.url);
-      if (full.startsWith(path.join(process.cwd(), "public"))) fs.unlinkSync(full);
+      const publicRoot = path.resolve(process.cwd(), "public");
+      const full = path.resolve(publicRoot, `.${row.url}`);
+      if (full.startsWith(publicRoot + path.sep)) fs.unlinkSync(full);
     } catch {}
   } else if (row.url && /^https:\/\/[^/]+\.public\.blob\.vercel-storage\.com\//.test(row.url) && process.env.BLOB_READ_WRITE_TOKEN) {
     const { del } = await import("@vercel/blob");
@@ -106,11 +111,25 @@ export default async function NotesPage({ searchParams }: { searchParams: Promis
   // scope by role
   let where = sql`${notes.schoolId} = ${schoolId}`;
   if (user.role === "student") {
-    where = sql`${notes.schoolId} = ${schoolId} and ${notes.classId} in (select class_id from enrollments where student_id = ${user.studentId} and school_id = ${schoolId} and status = 'active')`;
+    where = sql`${notes.schoolId} = ${schoolId} and (${notes.classId} is null or exists (
+      select 1 from enrollments e
+      where e.student_id = ${user.studentId}
+        and e.school_id = ${schoolId}
+        and e.status = 'active'
+        and e.class_id = ${notes.classId}
+        and (${notes.sectionId} is null or e.section_id = ${notes.sectionId})
+    ))`;
   } else if (user.role === "parent") {
-    where = sql`${notes.schoolId} = ${schoolId} and ${notes.classId} in (select class_id from enrollments where student_id in (select student_id from parent_children where user_id = ${user.id} and school_id = ${schoolId}) and school_id = ${schoolId} and status = 'active')`;
+    where = sql`${notes.schoolId} = ${schoolId} and (${notes.classId} is null or exists (
+      select 1 from enrollments e
+      where e.school_id = ${schoolId}
+        and e.status = 'active'
+        and e.student_id in (select student_id from parent_children where user_id = ${user.id} and school_id = ${schoolId})
+        and e.class_id = ${notes.classId}
+        and (${notes.sectionId} is null or e.section_id = ${notes.sectionId})
+    ))`;
   } else if (user.role === "teacher") {
-    where = sql`${notes.schoolId} = ${schoolId} and (${notes.classId} in (select class_id from class_subjects where teacher_id = ${user.teacherId} and school_id = ${schoolId}) or ${notes.uploadedById} = ${user.id})`;
+    where = sql`${notes.schoolId} = ${schoolId} and (${notes.classId} is null or ${notes.classId} in (select class_id from class_subjects where teacher_id = ${user.teacherId} and school_id = ${schoolId}) or ${notes.uploadedById} = ${user.id})`;
   }
 
   const clsFilter = classFilter ? classFilter[0] : null;
@@ -132,12 +151,12 @@ export default async function NotesPage({ searchParams }: { searchParams: Promis
     .limit(80);
 
   let myClasses: { id: number; name: string }[] = [];
-  if (user.role === "teacher") {
+  if (user.role === "teacher" && user.teacherId) {
     const rows = await db
       .select({ id: classSubjects.classId, name: classes.name })
       .from(classSubjects)
       .innerJoin(classes, and(eq(classes.id, classSubjects.classId), eq(classes.schoolId, schoolId)))
-      .where(and(eq(classSubjects.teacherId, user.teacherId!), eq(classSubjects.schoolId, schoolId)));
+      .where(and(eq(classSubjects.teacherId, user.teacherId), eq(classSubjects.schoolId, schoolId)));
     myClasses = rows.filter((r, i) => rows.findIndex((x) => x.id === r.id) === i);
   }
 

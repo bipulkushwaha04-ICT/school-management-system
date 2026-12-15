@@ -1,4 +1,4 @@
-import { eq, and, sql, asc, desc } from "drizzle-orm";
+import { eq, and, sql, asc, desc, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { classes, sections, students, enrollments, academicYears } from "@/db/schema";
 import { requireRole, logAudit } from "@/lib/auth";
@@ -16,8 +16,18 @@ export async function promoteStudents(formData: FormData) {
   const fromSection = formData.get("fromSection") ? Number(formData.get("fromSection")) : null;
   const toClass = Number(formData.get("toClass"));
   const toSection = formData.get("toSection") ? Number(formData.get("toSection")) : null;
-  const ids = formData.getAll("ids").map(String).filter(Boolean).map(Number);
-  if (!fromClass || !toClass) await flashTo("/promotion", "Select source and destination classes.", true);
+  const ids = formData
+    .getAll("ids")
+    .map(String)
+    .filter(Boolean)
+    .map(Number)
+    .filter((id) => Number.isInteger(id) && id > 0);
+  if (!Number.isInteger(fromClass) || fromClass <= 0 || !Number.isInteger(toClass) || toClass <= 0) {
+    await flashTo("/promotion", "Select valid source and destination classes.", true);
+  }
+  if (fromClass === toClass) {
+    await flashTo("/promotion", "Source and destination classes must be different.", true);
+  }
   if (ids.length === 0) await flashTo("/promotion", "Select at least one student to promote.", true);
 
   const [activeYear] = await db.select().from(academicYears).where(and(eq(academicYears.status, "active"), eq(academicYears.schoolId, schoolId))).limit(1);
@@ -29,19 +39,45 @@ export async function promoteStudents(formData: FormData) {
   // class lists, reports and marksheets. Changing year is a separate admin action.
   const targetYearId = activeYear.id;
 
+  const [fromClassRow] = await db.select({ id: classes.id }).from(classes).where(and(eq(classes.id, fromClass), eq(classes.schoolId, schoolId))).limit(1);
   const [toClassRow] = await db.select().from(classes).where(and(eq(classes.id, toClass), eq(classes.schoolId, schoolId))).limit(1);
+  if (!fromClassRow || !toClassRow) {
+    await flashTo("/promotion", "Selected class was not found in this school.", true);
+  }
+  if (fromSection !== null) {
+    const [section] = await db.select({ id: sections.id }).from(sections).where(and(eq(sections.id, fromSection), eq(sections.classId, fromClass), eq(sections.schoolId, schoolId))).limit(1);
+    if (!section) await flashTo("/promotion", "Source section does not belong to the source class.", true);
+  }
+  if (toSection !== null) {
+    const [section] = await db.select({ id: sections.id }).from(sections).where(and(eq(sections.id, toSection), eq(sections.classId, toClass), eq(sections.schoolId, schoolId))).limit(1);
+    if (!section) await flashTo("/promotion", "Destination section does not belong to the destination class.", true);
+  }
   const maxRoll = await db
     .select({ r: sql<number>`coalesce(max(roll_no), 0)::int` })
     .from(enrollments)
-    .where(and(eq(enrollments.classId, toClass), eq(enrollments.academicYearId, targetYearId), eq(enrollments.schoolId, schoolId)));
+    .where(and(eq(enrollments.classId, toClass), eq(enrollments.academicYearId, targetYearId), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId)));
 
   let count = 0;
   for (let i = 0; i < ids.length; i++) {
     const sid = ids[i];
+    const [activeStudent] = await db
+      .select({ id: students.id })
+      .from(students)
+      .where(and(eq(students.id, sid), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
+      .limit(1);
+    if (!activeStudent) continue;
     const [enr] = await db
       .select()
       .from(enrollments)
-      .where(and(eq(enrollments.studentId, sid), eq(enrollments.classId, fromClass), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId)))
+      .where(
+        and(
+          eq(enrollments.studentId, sid),
+          eq(enrollments.classId, fromClass),
+          fromSection !== null ? eq(enrollments.sectionId, fromSection) : sql`true`,
+          eq(enrollments.status, "active"),
+          eq(enrollments.schoolId, schoolId),
+        ),
+      )
       .limit(1);
     if (!enr) continue;
     await db.update(enrollments).set({ status: "promoted" }).where(and(eq(enrollments.id, enr.id), eq(enrollments.schoolId, schoolId)));
@@ -83,7 +119,7 @@ export default async function PromotionPage({ searchParams }: { searchParams: Pr
     candidates = await db
       .select({ student: students, rollNo: enrollments.rollNo })
       .from(enrollments)
-      .innerJoin(students, eq(students.id, enrollments.studentId))
+      .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
       .where(
       fromSection
         ? and(eq(enrollments.classId, fromClass), eq(enrollments.sectionId, fromSection), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId))
@@ -144,8 +180,8 @@ export default async function PromotionPage({ searchParams }: { searchParams: Pr
             </button>
             <p className="text-[11px] text-muted leading-relaxed">
               Active year: <span className="font-bold text-ink">{activeYear?.name ?? "—"}</span>. Promoted students receive new
-              enrolments in <span className="font-bold text-ink">{activeYear ? `${parseInt(activeYear.name.split("/")[0], 10) + 1}/${parseInt(activeYear.name.split("/")[0], 10) + 2}` : "next year"}</span> with
-              auto roll numbers; their previous-year records stay in academic history.
+              enrolments in <span className="font-bold text-ink">{activeYear?.name ?? "the active year"}</span> with
+              auto roll numbers; their previous records stay in academic history.
             </p>
           </form>
         </div>

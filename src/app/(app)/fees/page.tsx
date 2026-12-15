@@ -96,6 +96,23 @@ export async function addFeeStructure(formData: FormData) {
     await flashTo("/fees", "Invalid category, class, or academic year.", true);
   }
 
+  const [existingStructure] = await db
+    .select({ id: feeStructures.id })
+    .from(feeStructures)
+    .where(
+      and(
+        eq(feeStructures.categoryId, categoryId),
+        eq(feeStructures.classId, classId),
+        eq(feeStructures.academicYearId, academicYearId),
+        eq(feeStructures.frequency, frequency),
+        eq(feeStructures.schoolId, schoolId),
+      ),
+    )
+    .limit(1);
+  if (existingStructure) {
+    await flashTo("/fees", "A fee structure already exists for this category, class, academic year and frequency.", true);
+  }
+
   await db.insert(feeStructures).values({
     schoolId,
     categoryId,
@@ -121,7 +138,8 @@ export async function createFeeInvoice(formData: FormData) {
   if (
     !Number.isInteger(studentId) || studentId <= 0 ||
     !Number.isInteger(structureId) || structureId <= 0 ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)
+    !/^\d{4}-\d{2}-\d{2}$/.test(dueDate) ||
+    Number.isNaN(new Date(`${dueDate}T00:00:00`).getTime())
   ) {
     await flashTo("/fees", "Enter valid invoice details.", true);
   }
@@ -276,7 +294,7 @@ export async function collectFeePayment(formData: FormData) {
         paymentFailure = `Payment exceeds the outstanding balance of ${money(balance)}.`;
         await client.query("ROLLBACK");
       } else {
-        receiptNo = `RCT-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`;
+        receiptNo = `RCT-${Date.now()}-${randomUUID().slice(0, 8).toUpperCase()}`;
 
         await client.query(
           `INSERT INTO fee_payments
@@ -332,21 +350,18 @@ export default async function FeesPage() {
     db.select().from(classes).where(eq(classes.schoolId, schoolId)).orderBy(classes.sortOrder),
   ]);
 
-  let studentOptions: { id: number; name: string; admissionNo: string }[] = [];
   let visibleStudentIds: number[] | null = null;
 
   if (user.role === "admin") {
-    studentOptions = await db.select({
-      id: students.id,
-      name: students.name,
-      admissionNo: students.admissionNo,
-    }).from(students).where(eq(students.schoolId, schoolId)).orderBy(students.name);
+    // Admin can see every student's invoices below.
   } else if (user.role === "student") {
     if (!user.studentId) redirect("/dashboard");
     visibleStudentIds = [user.studentId];
   } else if (user.role === "parent") {
     const children = await db.select({ studentId: parentChildren.studentId })
-      .from(parentChildren).where(and(eq(parentChildren.userId, user.id), eq(parentChildren.schoolId, schoolId)));
+      .from(parentChildren)
+      .innerJoin(students, and(eq(students.id, parentChildren.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
+      .where(and(eq(parentChildren.userId, user.id), eq(parentChildren.schoolId, schoolId)));
     visibleStudentIds = children.map((child) => child.studentId);
   } else {
     redirect("/fees/class");
@@ -371,7 +386,7 @@ export default async function FeesPage() {
   const invoices = user.role === "admin"
     ? await invoiceQuery.where(eq(feeInvoices.schoolId, schoolId)).orderBy(desc(feeInvoices.createdAt))
     : visibleStudentIds && visibleStudentIds.length > 0
-      ? await invoiceQuery.where(and(eq(feeInvoices.schoolId, schoolId), inArray(feeInvoices.studentId, visibleStudentIds))).orderBy(desc(feeInvoices.createdAt))
+      ? await invoiceQuery.where(and(eq(feeInvoices.schoolId, schoolId), inArray(feeInvoices.studentId, visibleStudentIds), isNull(students.deletedAt))).orderBy(desc(feeInvoices.createdAt))
       : [];
 
   if (user.role !== "admin") {
@@ -410,7 +425,7 @@ export default async function FeesPage() {
   }
 
   const [allStudents, paymentRows] = await Promise.all([
-    db.select({ id: students.id, name: students.name, admissionNo: students.admissionNo }).from(students).where(eq(students.schoolId, schoolId)).orderBy(students.name),
+    db.select({ id: students.id, name: students.name, admissionNo: students.admissionNo }).from(students).where(and(eq(students.schoolId, schoolId), isNull(students.deletedAt))).orderBy(students.name),
     db.select({
       id: feePayments.id,
       receiptNo: feePayments.receiptNo,

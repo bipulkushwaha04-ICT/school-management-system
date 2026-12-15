@@ -17,13 +17,32 @@ export async function publishNotice(formData: FormData) {
   const title = String(formData.get("title") ?? "").trim();
   const body = String(formData.get("body") ?? "").trim();
   const priority = String(formData.get("priority") ?? "normal");
-  const expiresAt = formData.get("expiresAt") ? new Date(String(formData.get("expiresAt")) + "T23:59:59") : null;
+  const expiresRaw = String(formData.get("expiresAt") ?? "").trim();
+  const expiresAt = expiresRaw ? new Date(`${expiresRaw}T23:59:59`) : null;
   const classId = formData.get("classId") ? Number(formData.get("classId")) : null;
   const sectionId = formData.get("sectionId") ? Number(formData.get("sectionId")) : null;
   if (!title || !body) await flashTo("/notices", "Title and description are required.", true);
+  if (!["normal", "important"].includes(priority)) await flashTo("/notices", "Invalid notice priority.", true);
+  if (expiresAt && Number.isNaN(expiresAt.getTime())) await flashTo("/notices", "Invalid expiry date.", true);
+  if (classId !== null && (!Number.isInteger(classId) || classId <= 0)) await flashTo("/notices", "Invalid class.", true);
+  if (sectionId !== null && (!Number.isInteger(sectionId) || sectionId <= 0)) await flashTo("/notices", "Invalid section.", true);
+  if (sectionId !== null && classId === null) await flashTo("/notices", "Select a class before a section.", true);
+  if (classId !== null) {
+    const [c] = await db.select({ id: classes.id }).from(classes).where(and(eq(classes.id, classId), eq(classes.schoolId, schoolId))).limit(1);
+    if (!c) await flashTo("/notices", "Selected class does not exist.", true);
+  }
+  if (sectionId !== null) {
+    const [sec] = await db.select({ id: sections.id }).from(sections).where(and(eq(sections.id, sectionId), eq(sections.classId, classId!), eq(sections.schoolId, schoolId))).limit(1);
+    if (!sec) await flashTo("/notices", "Selected section does not belong to that class.", true);
+  }
 
-  if (user.role === "teacher" && classId) {
-    const mine = await db.select().from(classSubjects).where(and(eq(classSubjects.teacherId, user.teacherId!), eq(classSubjects.schoolId, schoolId)));
+  if (user.role === "teacher") {
+    const teacherId = user.teacherId;
+    if (!teacherId || !classId) {
+      await flashTo("/notices", "Select one of your assigned classes.", true);
+      return;
+    }
+    const mine = await db.select().from(classSubjects).where(and(eq(classSubjects.teacherId, teacherId), eq(classSubjects.schoolId, schoolId)));
     if (!mine.some((m) => m.classId === classId)) await flashTo("/notices", "You can only post notices for your assigned classes.", true);
   }
 
@@ -38,8 +57,15 @@ export async function deleteNotice(formData: FormData) {
   if (user.role !== "admin") await flashTo("/notices", "Only administrators can delete notices.", true);
   const schoolId = await currentSchoolId();
   const id = Number(formData.get("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/notices", "Invalid notice.", true);
+  const [row] = await db
+    .select({ id: notices.id, title: notices.title })
+    .from(notices)
+    .where(and(eq(notices.id, id), eq(notices.schoolId, schoolId)))
+    .limit(1);
+  if (!row) await flashTo("/notices", "Notice was not found.", true);
   await db.delete(notices).where(and(eq(notices.id, id), eq(notices.schoolId, schoolId)));
-  await logAudit(user.id, "Deleted notice", "notice", id);
+  await logAudit(user.id, "Deleted notice", "notice", id, row.title);
   await flashTo("/notices", "Notice deleted.");
 }
 
@@ -53,9 +79,23 @@ export default async function NoticesPage() {
 
   let where: any = sql`${notices.schoolId} = ${schoolId}`;
   if (user.role === "student") {
-    where = sql`${notices.schoolId} = ${schoolId} and (${notices.classId} is null or ${notices.classId} in (select class_id from enrollments where student_id = ${user.studentId} and school_id = ${schoolId} and status = 'active'))`;
+    where = sql`${notices.schoolId} = ${schoolId} and (${notices.classId} is null or exists (
+      select 1 from enrollments e
+      where e.student_id = ${user.studentId}
+        and e.school_id = ${schoolId}
+        and e.status = 'active'
+        and e.class_id = ${notices.classId}
+        and (${notices.sectionId} is null or e.section_id = ${notices.sectionId})
+    ))`;
   } else if (user.role === "parent") {
-    where = sql`${notices.schoolId} = ${schoolId} and (${notices.classId} is null or ${notices.classId} in (select class_id from enrollments where student_id in (select student_id from parent_children where user_id = ${user.id} and school_id = ${schoolId}) and school_id = ${schoolId} and status = 'active'))`;
+    where = sql`${notices.schoolId} = ${schoolId} and (${notices.classId} is null or exists (
+      select 1 from enrollments e
+      where e.school_id = ${schoolId}
+        and e.status = 'active'
+        and e.student_id in (select student_id from parent_children where user_id = ${user.id} and school_id = ${schoolId})
+        and e.class_id = ${notices.classId}
+        and (${notices.sectionId} is null or e.section_id = ${notices.sectionId})
+    ))`;
   } else if (user.role === "teacher") {
     where = sql`${notices.schoolId} = ${schoolId} and (${notices.classId} is null or ${notices.classId} in (select class_id from class_subjects where teacher_id = ${user.teacherId} and school_id = ${schoolId}) or ${notices.publishedById} = ${user.id})`;
   }
@@ -78,8 +118,8 @@ export default async function NoticesPage() {
   }
 
   const myClassIds =
-    user.role === "teacher"
-      ? (await db.select().from(classSubjects).where(and(eq(classSubjects.teacherId, user.teacherId!), eq(classSubjects.schoolId, schoolId)))).map((r) => r.classId)
+    user.role === "teacher" && user.teacherId
+      ? (await db.select().from(classSubjects).where(and(eq(classSubjects.teacherId, user.teacherId), eq(classSubjects.schoolId, schoolId)))).map((r) => r.classId)
       : [];
 
   return (
@@ -126,8 +166,8 @@ export default async function NoticesPage() {
                 </div>
               ) : (
                 <Field label="Class (your assigned classes only)">
-                  <select name="classId" defaultValue="" className="inp">
-                    <option value="">Whole school</option>
+                  <select name="classId" defaultValue="" required className="inp">
+                    <option value="" disabled>Select your class</option>
                     {allClasses.filter((c) => myClassIds.includes(c.id)).map((c) => (
                       <option key={c.id} value={c.id}>{c.name}</option>
                     ))}

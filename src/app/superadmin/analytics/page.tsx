@@ -15,7 +15,7 @@ export default async function PlatformAnalyticsPage() {
       select
         (select count(*) from schools)::int as schools,
         (select count(*) from users)::int as users,
-        (select count(*) from students)::int as students,
+        (select count(*) from students where deleted_at is null)::int as students,
         (select count(*) from audit_logs where created_at >= now() - interval '30 days')::int as activity_30d
     `),
     db.execute(sql`
@@ -26,7 +26,7 @@ export default async function PlatformAnalyticsPage() {
       id: schools.id,
       name: schools.name,
       status: schools.status,
-      students: sql<number>`(select count(*) from students where school_id = ${schools.id})::int`,
+      students: sql<number>`(select count(*) from students where school_id = ${schools.id} and deleted_at is null)::int`,
       users: sql<number>`(select count(*) from users where school_id = ${schools.id})::int`,
     }).from(schools).orderBy(desc(schools.createdAt)).limit(10),
     db.select({ role: users.role, total: sql<number>`count(*)::int` }).from(users).groupBy(users.role),

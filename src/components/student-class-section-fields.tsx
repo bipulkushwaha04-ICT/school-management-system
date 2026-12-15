@@ -68,7 +68,6 @@ export default function StudentClassSectionFields({
           className="inp"
           value={selectedClass}
           onChange={handleClassChange}
-          required
         >
           <option value="">Select class</option>
 
@@ -89,7 +88,6 @@ export default function StudentClassSectionFields({
           value={selectedSection}
           onChange={handleSectionChange}
           disabled={!selectedClass || availableSections.length === 0}
-          required
         >
           <option value="">Select section</option>
 

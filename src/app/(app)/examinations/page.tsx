@@ -1,6 +1,6 @@
 import { eq, and, sql, desc } from "drizzle-orm";
 import { db } from "@/db";
-import { examinations, examSubjects, academicYears, classes, sections, subjects, classSubjects, teachers, enrollments, parentChildren } from "@/db/schema";
+import { examinations, examSubjects, academicYears, classes, sections, subjects, classSubjects, teachers, enrollments, parentChildren, students } from "@/db/schema";
 import { requireUser, requireRole, logAudit } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
@@ -17,7 +17,9 @@ export async function saveExam(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
-  const id = formData.get("id") ? Number(formData.get("id")) : null;
+  const rawId = formData.get("id");
+  const id = rawId ? Number(rawId) : null;
+  if (rawId && (!Number.isInteger(id) || id! <= 0)) await flashTo("/examinations", "Invalid examination record.", true);
   const name = String(formData.get("name") ?? "").trim();
   const examType = String(formData.get("examType") ?? "Unit Test");
   const academicYearId = Number(formData.get("academicYearId"));
@@ -25,7 +27,42 @@ export async function saveExam(formData: FormData) {
   const endDate = s(formData.get("endDate"));
   const status = String(formData.get("status") ?? "scheduled");
   if (!name) await flashTo("/examinations", "Examination name is required.", true);
-  if (!academicYearId) await flashTo("/examinations", "Select an academic year.", true);
+  if (!Number.isInteger(academicYearId) || academicYearId <= 0) await flashTo("/examinations", "Select a valid academic year.", true);
+  if (!EXAM_TYPES.includes(examType)) await flashTo("/examinations", "Select a valid examination type.", true);
+  if (!["scheduled", "completed", "published"].includes(status)) await flashTo("/examinations", "Invalid examination status.", true);
+  if (startDate && Number.isNaN(new Date(`${startDate}T00:00:00`).getTime())) await flashTo("/examinations", "Invalid start date.", true);
+  if (endDate && Number.isNaN(new Date(`${endDate}T00:00:00`).getTime())) await flashTo("/examinations", "Invalid end date.", true);
+  if (startDate && endDate && startDate > endDate) await flashTo("/examinations", "End date cannot be before the start date.", true);
+
+  const [year] = await db.select({ id: academicYears.id }).from(academicYears).where(and(eq(academicYears.id, academicYearId), eq(academicYears.schoolId, schoolId))).limit(1);
+  if (!year) await flashTo("/examinations", "Selected academic year was not found in this school.", true);
+
+  if (id) {
+    const [existing] = await db.select({ id: examinations.id }).from(examinations).where(and(eq(examinations.id, id), eq(examinations.schoolId, schoolId))).limit(1);
+    if (!existing) await flashTo("/examinations", "Examination was not found.", true);
+  }
+
+  if (status === "published" && !id) {
+    await flashTo("/examinations", "Save the examination first, configure subjects and enter marks before publishing.", true);
+  }
+
+  if (status === "published" && id) {
+    const [configured] = await db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(examSubjects)
+      .where(and(eq(examSubjects.examId, id), eq(examSubjects.schoolId, schoolId)));
+    if (configured.c === 0) {
+      await flashTo(`/examinations?exam=${id}`, "Cannot publish: configure at least one subject and enter its marks first.", true);
+    }
+    const [missing] = await db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(examSubjects)
+      .where(and(eq(examSubjects.examId, id), eq(examSubjects.schoolId, schoolId), sql`${examSubjects.id} not in (select m.exam_subject_id from marks m where m.school_id = ${schoolId})`));
+    if (missing.c > 0) {
+      await flashTo(`/examinations?exam=${id}`, "Cannot publish: every configured subject must have marks entered first.", true);
+    }
+  }
+
   if (id) {
     await db.update(examinations).set({ name, examType, academicYearId, startDate, endDate, status }).where(and(eq(examinations.id, id), eq(examinations.schoolId, schoolId)));
     await logAudit(user.id, "Updated examination", "exam", id, name);
@@ -43,8 +80,9 @@ export async function deleteExam(formData: FormData) {
   const schoolId = await currentSchoolId();
   const id = Number(formData.get("id"));
   const [row] = await db.select().from(examinations).where(and(eq(examinations.id, id), eq(examinations.schoolId, schoolId))).limit(1);
+  if (!row) await flashTo("/examinations", "Examination was not found.", true);
   await db.delete(examinations).where(and(eq(examinations.id, id), eq(examinations.schoolId, schoolId)));
-  await logAudit(user.id, "Deleted examination", "exam", id, row?.name);
+  await logAudit(user.id, "Deleted examination", "exam", id, row.name);
   await flashTo("/examinations", "Examination deleted along with its subject configuration.");
 }
 
@@ -58,8 +96,21 @@ export async function saveExamSubject(formData: FormData) {
   const fullMarks = Number(formData.get("fullMarks") ?? 100);
   const practicalMarks = Number(formData.get("practicalMarks") ?? 0);
   const passMarks = Number(formData.get("passMarks") ?? 40);
-  if (!examId || !classId || !subjectId) await flashTo("/examinations", "Complete the subject form.", true);
-  if (practicalMarks >= fullMarks || practicalMarks < 0 || fullMarks <= 0) await flashTo("/examinations", "Full marks must be positive and practical marks must be less than full marks.", true);
+  if (!Number.isInteger(examId) || examId <= 0 || !Number.isInteger(classId) || classId <= 0 || !Number.isInteger(subjectId) || subjectId <= 0) {
+    await flashTo("/examinations", "Complete the subject form with valid values.", true);
+  }
+  if (
+    !Number.isInteger(fullMarks) || fullMarks <= 0 || fullMarks > 1000 ||
+    !Number.isInteger(practicalMarks) || practicalMarks < 0 || practicalMarks >= fullMarks ||
+    !Number.isInteger(passMarks) || passMarks < 0 || passMarks > fullMarks
+  ) {
+    await flashTo("/examinations", "Marks must be whole numbers: full marks 1–1000, practical below full, pass within full.", true);
+  }
+  const [exam] = await db.select({ id: examinations.id }).from(examinations).where(and(eq(examinations.id, examId), eq(examinations.schoolId, schoolId))).limit(1);
+  const [cls] = await db.select({ id: classes.id }).from(classes).where(and(eq(classes.id, classId), eq(classes.schoolId, schoolId))).limit(1);
+  const [subject] = await db.select({ id: subjects.id }).from(subjects).where(and(eq(subjects.id, subjectId), eq(subjects.schoolId, schoolId))).limit(1);
+  if (!exam || !cls || !subject) await flashTo("/examinations", "Examination, class or subject was not found in this school.", true);
+
   const existing = await db.select().from(examSubjects).where(and(eq(examSubjects.examId, examId), eq(examSubjects.classId, classId), eq(examSubjects.subjectId, subjectId), eq(examSubjects.schoolId, schoolId))).limit(1);
   if (existing.length > 0) {
     await db.update(examSubjects).set({ fullMarks, practicalMarks, passMarks }).where(and(eq(examSubjects.id, existing[0].id), eq(examSubjects.schoolId, schoolId)));
@@ -79,6 +130,18 @@ export async function bulkAddExamSubjects(formData: FormData) {
   const fullMarks = Number(formData.get("fullMarks") ?? 100);
   const practicalMarks = Number(formData.get("practicalMarks") ?? 0);
   const passMarks = Number(formData.get("passMarks") ?? 40);
+  if (
+    !Number.isInteger(examId) || examId <= 0 ||
+    !Number.isInteger(classId) || classId <= 0 ||
+    !Number.isInteger(fullMarks) || fullMarks <= 0 || fullMarks > 1000 ||
+    !Number.isInteger(practicalMarks) || practicalMarks < 0 || practicalMarks >= fullMarks ||
+    !Number.isInteger(passMarks) || passMarks < 0 || passMarks > fullMarks
+  ) {
+    await flashTo("/examinations", "Enter valid exam, class and marks values.", true);
+  }
+  const [exam] = await db.select({ id: examinations.id }).from(examinations).where(and(eq(examinations.id, examId), eq(examinations.schoolId, schoolId))).limit(1);
+  const [cls] = await db.select({ id: classes.id }).from(classes).where(and(eq(classes.id, classId), eq(classes.schoolId, schoolId))).limit(1);
+  if (!exam || !cls) await flashTo("/examinations", "Examination or class was not found in this school.", true);
   const cs = await db.select().from(classSubjects).where(and(eq(classSubjects.classId, classId), eq(classSubjects.schoolId, schoolId)));
   let n = 0;
   for (const r of cs) {
@@ -98,9 +161,17 @@ export async function removeExamSubject(formData: FormData) {
   const schoolId = await currentSchoolId();
   const id = Number(formData.get("id"));
   const examId = Number(formData.get("examId"));
+  if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/examinations", "Invalid subject entry.", true);
+  const [row] = await db
+    .select({ id: examSubjects.id, examId: examSubjects.examId })
+    .from(examSubjects)
+    .where(and(eq(examSubjects.id, id), eq(examSubjects.schoolId, schoolId)))
+    .limit(1);
+  if (!row) await flashTo("/examinations", "Subject entry was not found.", true);
   await db.delete(examSubjects).where(and(eq(examSubjects.id, id), eq(examSubjects.schoolId, schoolId)));
   await logAudit(user.id, "Removed exam subject", "examSubject", id);
-  await flashTo(`/examinations?exam=${examId}`, "Subject removed.");
+  const targetExamId = Number.isSafeInteger(examId) && examId > 0 ? examId : row.examId;
+  await flashTo(`/examinations?exam=${targetExamId}`, "Subject removed.");
 }
 
 function s(v: FormDataEntryValue | null) {
@@ -380,10 +451,24 @@ async function Routine({ user, allClasses, schoolId }: { user: any; allClasses: 
     const [enr] = await db.select().from(enrollments).where(and(eq(enrollments.studentId, user.studentId), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId))).limit(1);
     classId = enr?.classId ?? null;
   } else {
-    const children = await db.select().from(parentChildren).where(and(eq(parentChildren.userId, user.id), eq(parentChildren.schoolId, schoolId)));
-    if (children.length > 0) {
-      const [enr] = await db.select().from(enrollments).where(and(eq(enrollments.studentId, children[0].studentId), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId))).limit(1);
-      classId = enr?.classId ?? null;
+    const children = await db
+      .select({ studentId: parentChildren.studentId })
+      .from(parentChildren)
+      .innerJoin(
+        students,
+        and(
+          eq(students.id, parentChildren.studentId),
+          eq(students.schoolId, schoolId),
+          sql`${students.deletedAt} is null`,
+        ),
+      )
+      .where(and(eq(parentChildren.userId, user.id), eq(parentChildren.schoolId, schoolId)));
+    for (const child of children) {
+      const [enr] = await db.select().from(enrollments).where(and(eq(enrollments.studentId, child.studentId), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId))).limit(1);
+      if (enr) {
+        classId = enr.classId;
+        break;
+      }
     }
   }
 
@@ -393,7 +478,7 @@ async function Routine({ user, allClasses, schoolId }: { user: any; allClasses: 
       year: sql<string>`academic_years.name`,
     })
     .from(examinations)
-    .innerJoin(academicYears, eq(academicYears.id, examinations.academicYearId))
+    .innerJoin(academicYears, and(eq(academicYears.id, examinations.academicYearId), eq(academicYears.schoolId, schoolId)))
     .where(eq(examinations.schoolId, schoolId))
     .orderBy(examinations.startDate)
     .limit(12);
@@ -403,7 +488,7 @@ async function Routine({ user, allClasses, schoolId }: { user: any; allClasses: 
     subjectsOf = await db
       .select({ examId: examSubjects.examId, subjectName: subjects.name, fullMarks: examSubjects.fullMarks })
       .from(examSubjects)
-      .innerJoin(subjects, eq(subjects.id, examSubjects.subjectId))
+      .innerJoin(subjects, and(eq(subjects.id, examSubjects.subjectId), eq(subjects.schoolId, schoolId)))
       .where(and(eq(examSubjects.classId, classId), eq(examSubjects.schoolId, schoolId)))
       .orderBy(subjects.name);
   }

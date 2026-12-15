@@ -1,5 +1,5 @@
 import "server-only";
-import { eq, and, inArray, sql } from "drizzle-orm";
+import { eq, and, inArray, sql, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import {
   gradingScale,
@@ -13,6 +13,7 @@ import {
   attendance,
   settings as settingsTable,
   schools,
+  examinations,
 } from "@/db/schema";
 import { DEFAULT_SCHOOL as DEFAULT_SCHOOL_INFO } from "@/db/defaults";
 
@@ -136,6 +137,14 @@ export async function computeClassResults(
 ): Promise<StudentResult[]> {
   const gradingScaleRows = scale ?? (await getScale(schoolId));
 
+  const [examRow] = await db
+    .select({ academicYearId: examinations.academicYearId })
+    .from(examinations)
+    .where(and(eq(examinations.id, examId), eq(examinations.schoolId, schoolId)))
+    .limit(1);
+
+  if (!examRow) return [];
+
   const subRows = await db
     .select({
       id: examSubjects.id,
@@ -149,8 +158,8 @@ export async function computeClassResults(
       studentId: marks.studentId,
     })
     .from(examSubjects)
-    .innerJoin(subjects, eq(subjects.id, examSubjects.subjectId))
-    .leftJoin(marks, eq(marks.examSubjectId, examSubjects.id))
+    .innerJoin(subjects, and(eq(subjects.id, examSubjects.subjectId), eq(subjects.schoolId, schoolId)))
+    .leftJoin(marks, and(eq(marks.examSubjectId, examSubjects.id), eq(marks.schoolId, schoolId)))
     .where(
       and(
         eq(examSubjects.examId, examId),
@@ -167,11 +176,12 @@ export async function computeClassResults(
       admissionNo: students.admissionNo,
     })
     .from(enrollments)
-    .innerJoin(students, eq(students.id, enrollments.studentId))
+    .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
     .where(
       and(
         eq(enrollments.classId, classId),
-        eq(enrollments.status, "active"),
+        eq(enrollments.academicYearId, examRow.academicYearId),
+        inArray(enrollments.status, ["active", "promoted"]),
         eq(enrollments.schoolId, schoolId),
       ),
     )

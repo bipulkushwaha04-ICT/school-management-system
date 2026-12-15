@@ -74,6 +74,15 @@ export async function getPlatformSchoolDeletionPageData(ownerUserId: number) {
     GROUP BY u.school_id
   `);
 
+  union.push(`
+    SELECT
+      CASE WHEN key ~ '^s[0-9]+:' THEN substring(key from '^s([0-9]+):')::int ELSE 1 END AS school_id,
+      'settings' AS table_name,
+      COUNT(*)::bigint AS record_count
+    FROM settings
+    GROUP BY 1
+  `);
+
   const result = await platformSchoolPool.query(union.join("\nUNION ALL\n"));
 
   const countsBySchool: Record<number, Record<string, number>> = {};

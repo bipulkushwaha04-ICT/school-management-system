@@ -13,32 +13,42 @@ export async function saveMyProfile(formData: FormData) {
   "use server";
   const user = await requireUser();
   const schoolId = await currentSchoolId();
+
+  const rawEmail = s(formData.get("email"));
+  const email = rawEmail ? rawEmail.toLowerCase() : user.email;
+  if (email !== user.email) {
+    const duplicate = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.email, email), ne(users.id, user.id)))
+      .limit(1);
+    if (duplicate.length > 0) {
+      await flashTo("/profile", "That email address is already in use.", true);
+      return;
+    }
+  }
+
   if (user.role === "student") {
-    const studentId = user.studentId!;
+    const studentId = user.studentId;
+    if (!studentId) {
+      await flashTo("/profile", "Your account is not linked to a student record.", true);
+      return;
+    }
     await db
       .update(students)
       .set({
         contact: s(formData.get("contact")),
         address: s(formData.get("address")),
-        email: s(formData.get("email")),
+        email,
       })
       .where(and(eq(students.id, studentId), eq(students.schoolId, schoolId)));
+    await db
+      .update(users)
+      .set({ email })
+      .where(and(eq(users.id, user.id), eq(users.schoolId, schoolId)));
     await logAudit(user.id, "Updated own profile", "student", studentId);
     await flashTo("/profile", "Profile updated.");
   } else {
-    const rawEmail = s(formData.get("email"));
-    const email = rawEmail ? rawEmail.toLowerCase() : user.email;
-    if (email !== user.email) {
-      const duplicate = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(and(eq(users.email, email), ne(users.id, user.id), eq(users.schoolId, schoolId)))
-        .limit(1);
-      if (duplicate.length > 0) {
-        await flashTo("/profile", "That email address is already in use.", true);
-        return;
-      }
-    }
     await db
       .update(users)
       .set({ email })
@@ -102,16 +112,14 @@ export default async function ProfilePage() {
             )}
             <div className="flex items-center justify-between pt-1">
               <button type="submit" className="btn-primary"><Icon name="check" className="w-4 h-4" /> Save profile</button>
-              <form action={logout}>
-                <button className="btn-danger"><Icon name="logout" className="w-4 h-4" /> Sign out</button>
-              </form>
+              <button type="submit" formAction={logout} className="btn-danger"><Icon name="logout" className="w-4 h-4" /> Sign out</button>
             </div>
           </form>
         </div>
 
         <div className="card p-5">
           <h3 className="font-bold text-sm text-ink mb-1">Change password</h3>
-          <p className="text-xs text-muted mb-4">Minimum 6 characters. Your session stays active after changing it.</p>
+          <p className="text-xs text-muted mb-4">Minimum 8 characters. Your session stays active after changing it.</p>
           <form action={changePassword} className="space-y-3.5">
             <Field label="Current password">
               <input name="current" type="password" required autoComplete="current-password" className="inp" />

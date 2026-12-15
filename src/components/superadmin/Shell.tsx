@@ -25,7 +25,7 @@ const items: NavItem[] = [
   { label: "Reports", href: "/superadmin/reports", icon: "file", section: "Insights" },
   { label: "Audit Logs", href: "/superadmin/audit", icon: "shield", section: "Insights" },
   { label: "Platform Settings", href: "/superadmin/settings", icon: "gear", section: "System" },
-  { label: "My Profile", href: "/profile", icon: "user", section: "Account" },
+  { label: "My Profile", href: "/superadmin/profile", icon: "user", section: "Account" },
 ];
 
 function groups() {
@@ -52,7 +52,9 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
           </div>
           <div className="mt-2 space-y-0.5">
             {group.items.map((item) => {
-              const active = pathname === item.href;
+              const active =
+                pathname === item.href ||
+                (item.href !== "/superadmin" && pathname.startsWith(`${item.href}/`));
               const cls = [
                 "flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition",
                 active

@@ -1,4 +1,4 @@
-﻿import { eq, and, sql, desc } from "drizzle-orm";
+﻿import { eq, and, sql, desc, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import {
   students,
@@ -16,7 +16,7 @@ import {
   marks,
 } from "@/db/schema";
 import { requireRole } from "@/lib/auth";
-import { computeClassResults, fmtDate, gradeFor, getScale, todayStr, addDays } from "@/lib/grading";
+import { computeClassResults, fmtDate, gradeFor, getSchool, getScale, todayStr, addDays } from "@/lib/grading";
 import { currentSchoolId } from "@/lib/tenant";
 import { PageHead, Badge, Icon, Empty, PrintButton } from "@/components/ui";
 
@@ -38,7 +38,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const schoolId = await currentSchoolId();
   const sp = await searchParams;
   const r = sp.r ? String(sp.r) : "students";
-  const scale = await getScale(schoolId);
+  const [scale, school] = await Promise.all([getScale(schoolId), getSchool(schoolId)]);
+  const minAttendance = school.minAttendance;
 
   const [allClasses, activeYear] = await Promise.all([
     db.select().from(classes).where(eq(classes.schoolId, schoolId)).orderBy(classes.sortOrder),
@@ -110,6 +111,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           count: sql<number>`count(*)::int`,
         })
         .from(enrollments)
+        .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
         .where(
           and(
             eq(enrollments.schoolId, schoolId),
@@ -189,7 +191,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       const ag = await db
         .select({ s: attendance.status, c: sql<number>`count(*)::int` })
         .from(attendance)
-        .where(and(eq(attendance.schoolId, schoolId), sql`${attendance.attDate} >= ${from}`, sql`${attendance.attDate} <= ${todayStr()}`, sql`${attendance.studentId} in (select student_id from enrollments where class_id = ${c.id} and school_id = ${schoolId} and status = 'active')`))
+        .where(and(eq(attendance.schoolId, schoolId), sql`${attendance.attDate} >= ${from}`, sql`${attendance.attDate} <= ${todayStr()}`, sql`${attendance.studentId} in (select student_id from enrollments where class_id = ${c.id} and school_id = ${schoolId} and status = 'active' and student_id in (select id from students where school_id = ${schoolId} and deleted_at is null))`))
         .groupBy(attendance.status);
       let t = 0, p = 0;
       for (const a of ag) { t += a.c; if (a.s === "P" || a.s === "L") p += a.c; }
@@ -204,7 +206,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
               <td className="font-bold">{x.cls}</td>
               <td>{x.marked}</td>
               <td className="font-bold">{x.marked ? `${x.pct}%` : "—"}</td>
-              <td>{x.marked ? (x.pct >= 75 ? <Badge tone="green">OK</Badge> : <Badge tone="red">Below 75%</Badge>) : <Badge tone="gray">No data</Badge>}</td>
+              <td>{x.marked ? (x.pct >= minAttendance ? <Badge tone="green">OK</Badge> : <Badge tone="red">Below {minAttendance}%</Badge>) : <Badge tone="gray">No data</Badge>}</td>
             </tr>
           ))}
         </tbody>
@@ -282,7 +284,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                 <td className="font-bold">{x.cls}</td>
                 <td>{x.subject}</td>
                 <td>{x.total}</td>
-                <td className={x.avg >= 75 ? "font-bold text-forest" : x.avg < 50 ? "font-bold text-danger" : "font-bold"}>{x.avg}%</td>
+                <td className={x.avg >= 40 ? "font-bold text-forest" : "font-bold text-danger"}>{x.avg}%</td>
                 <td>{Math.round((x.pass / x.total) * 100)}%</td>
               </tr>
             ))}

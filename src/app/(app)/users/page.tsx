@@ -32,7 +32,7 @@ export async function createStudentAccount(formData: FormData) {
     await flashTo("/users", "Please select a valid student.", true);
   }
 
-  if (!email.includes("@")) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     await flashTo("/users", "Enter a valid login email.", true);
   }
 
@@ -63,7 +63,7 @@ export async function createStudentAccount(formData: FormData) {
   const [duplicateEmail] = await db
     .select({ id: users.id })
     .from(users)
-    .where(and(eq(users.email, email), eq(users.schoolId, schoolId)))
+    .where(eq(users.email, email))
     .limit(1);
 
   if (duplicateEmail) {
@@ -105,7 +105,7 @@ export async function createTeacherAccount(formData: FormData) {
     await flashTo("/users", "Please select a valid teacher.", true);
   }
 
-  if (!email.includes("@")) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     await flashTo("/users", "Enter a valid login email.", true);
   }
 
@@ -136,7 +136,7 @@ export async function createTeacherAccount(formData: FormData) {
   const [duplicateEmail] = await db
     .select({ id: users.id })
     .from(users)
-    .where(and(eq(users.email, email), eq(users.schoolId, schoolId)))
+    .where(eq(users.email, email))
     .limit(1);
 
   if (duplicateEmail) {
@@ -220,10 +220,20 @@ export async function createParentAccount(formData: FormData) {
   const name = String(formData.get("name") ?? "").trim();
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const password = String(formData.get("password") ?? "");
-  const studentIds = formData.getAll("studentIds").map(Number).filter((id) => Number.isInteger(id) && id > 0);
+  const studentIds = [
+    ...new Set(
+      formData
+        .getAll("studentIds")
+        .map(Number)
+        .filter((id) => Number.isInteger(id) && id > 0),
+    ),
+  ];
 
   if (!name || !email || password.length < 8 || studentIds.length === 0) {
     await flashTo("/users", "Name, email, a password of at least 8 characters and at least one child are required.", true);
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    await flashTo("/users", "Enter a valid login email.", true);
   }
 
   const [duplicate] = await db
@@ -236,7 +246,7 @@ export async function createParentAccount(formData: FormData) {
   const children = await db
     .select({ id: students.id })
     .from(students)
-    .where(and(inArray(students.id, studentIds), eq(students.schoolId, schoolId)));
+    .where(and(inArray(students.id, studentIds), eq(students.schoolId, schoolId), isNull(students.deletedAt)));
   if (children.length !== studentIds.length) {
     await flashTo("/users", "One or more selected children are not in this school.", true);
   }
