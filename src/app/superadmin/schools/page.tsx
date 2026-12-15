@@ -9,6 +9,8 @@ import {
 import {
   assignSchoolAdmin,
   createSchool,
+  createSchoolAdmin,
+  resetSchoolAdminPassword,
   setSchoolApproval,
   setSchoolStatus,
   updateSchool,
@@ -186,6 +188,49 @@ export default async function PlatformSchoolsPage({
                               </div>
                             </form>
                           </FormModal>
+                          <FormModal title={`Create school login · ${school.name}`} icon="users" label="Create login" btnClass="btn-ghost btn-sm">
+                            <form action={createSchoolAdmin} className="space-y-4">
+                              <input type="hidden" name="schoolId" value={school.id} />
+                              <Field label="Administrator name *">
+                                <input name="name" required maxLength={120} className="inp" placeholder="e.g. Ram Sharma" />
+                              </Field>
+                              <Field label="Email / login username *">
+                                <input name="email" type="email" required maxLength={254} className="inp" placeholder="admin@school.edu.np" />
+                              </Field>
+                              <Field label="Password *">
+                                <input name="password" type="password" required minLength={8} maxLength={256} autoComplete="new-password" className="inp" />
+                              </Field>
+                              <Field label="Confirm password *">
+                                <input name="confirm" type="password" required minLength={8} maxLength={256} autoComplete="new-password" className="inp" />
+                              </Field>
+                              <p className="text-xs text-muted">
+                                Login uses the email address as the username. Sign in works only after the school is approved and active.
+                              </p>
+                              <div className="flex justify-end gap-2">
+                                <ModalCancel />
+                                <button className="btn-primary btn-sm" type="submit">Create login</button>
+                              </div>
+                            </form>
+                          </FormModal>
+                          {admin && (
+                            <FormModal title={`Reset school login · ${school.name}`} icon="lock" label="Reset password" btnClass="btn-ghost btn-sm">
+                              <form action={resetSchoolAdminPassword} className="space-y-4">
+                                <input type="hidden" name="schoolId" value={school.id} />
+                                <input type="hidden" name="userId" value={admin.id} />
+                                <p className="text-xs text-muted">New password for {admin.email}. All active sessions will be revoked.</p>
+                                <Field label="New password *">
+                                  <input name="password" type="password" required minLength={8} maxLength={256} autoComplete="new-password" className="inp" />
+                                </Field>
+                                <Field label="Confirm password *">
+                                  <input name="confirm" type="password" required minLength={8} maxLength={256} autoComplete="new-password" className="inp" />
+                                </Field>
+                                <div className="flex justify-end gap-2">
+                                  <ModalCancel />
+                                  <button className="btn-primary btn-sm" type="submit">Reset password</button>
+                                </div>
+                              </form>
+                            </FormModal>
+                          )}
                           <FormModal title={`Assign administrator · ${school.name}`} icon="shield" label={admin ? "Reassign admin" : "Assign admin"} btnClass="btn-ghost btn-sm">
                             <form action={assignSchoolAdmin} className="space-y-4">
                               <input type="hidden" name="schoolId" value={school.id} />

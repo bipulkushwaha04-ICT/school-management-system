@@ -4,7 +4,7 @@ import { and, eq, inArray, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { schools, sessions, users } from "@/db/schema";
 import { flashTo } from "@/actions/auth";
-import { logAudit } from "@/lib/auth";
+import { hashPassword, logAudit } from "@/lib/auth";
 import {
   PLATFORM_OWNER_USER_ID,
   requirePlatformAdmin,
@@ -217,6 +217,144 @@ export async function setSchoolApproval(formData: FormData) {
     "/superadmin/schools",
     `School approval changed to ${approval}. Operational status was not changed.${approval === "approved" ? "" : " All school sessions were revoked."}`,
   );
+}
+
+export async function createSchoolAdmin(formData: FormData) {
+  const admin = await requirePlatformAdmin();
+  const schoolId = Number(formData.get("schoolId"));
+  const name = String(formData.get("name") ?? "").trim();
+  const email = String(formData.get("email") ?? "").trim().toLowerCase();
+  const password = String(formData.get("password") ?? "");
+  const confirm = String(formData.get("confirm") ?? "");
+  const back = "/superadmin/schools";
+
+  if (!Number.isSafeInteger(schoolId) || schoolId <= 0) {
+    await flashTo(back, "Select a valid school.", true);
+  }
+
+  if (!name || name.length > 120) {
+    await flashTo(back, "Administrator name must be 1–120 characters.", true);
+  }
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    await flashTo(back, "Enter a valid email address for the school login.", true);
+  }
+
+  if (password.length < 8 || password.length > 256) {
+    await flashTo(back, "Password must be between 8 and 256 characters.", true);
+  }
+
+  if (password !== confirm) {
+    await flashTo(back, "Passwords do not match.", true);
+  }
+
+  if (!(await getSchool(schoolId))) {
+    await flashTo(back, "School not found.", true);
+  }
+
+  // Login identifies users by email only, so it must be unique across all tenants.
+  const [existing] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.email, email))
+    .limit(1);
+
+  if (existing) {
+    await flashTo(back, "That email is already used by another account.", true);
+  }
+
+  const [created] = await db
+    .insert(users)
+    .values({
+      schoolId,
+      name: name!,
+      email: email!,
+      passwordHash: hashPassword(password),
+      role: "admin",
+      isActive: true,
+    })
+    .returning({ id: users.id });
+
+  await logAudit(
+    admin.id,
+    "School administrator login created",
+    "user",
+    created.id,
+    `Created administrator login ${email} for school ${schoolId}.`,
+    schoolId,
+  );
+
+  await flashTo(
+    back,
+    `School login created for ${email}. The school must be approved and active before it can sign in.`,
+  );
+}
+
+export async function resetSchoolAdminPassword(formData: FormData) {
+  const admin = await requirePlatformAdmin();
+  const schoolId = Number(formData.get("schoolId"));
+  const userId = Number(formData.get("userId"));
+  const password = String(formData.get("password") ?? "");
+  const confirm = String(formData.get("confirm") ?? "");
+  const back = "/superadmin/schools";
+
+  if (
+    !Number.isSafeInteger(schoolId) ||
+    schoolId <= 0 ||
+    !Number.isSafeInteger(userId) ||
+    userId <= 0
+  ) {
+    await flashTo(back, "Select a valid school and administrator.", true);
+  }
+
+  if (password.length < 8 || password.length > 256) {
+    await flashTo(back, "Password must be between 8 and 256 characters.", true);
+  }
+
+  if (password !== confirm) {
+    await flashTo(back, "Passwords do not match.", true);
+  }
+
+  const [target] = await db
+    .select({ id: users.id, schoolId: users.schoolId, role: users.role })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  if (
+    !target ||
+    target.schoolId !== schoolId ||
+    target.role !== "admin" ||
+    target.id === PLATFORM_OWNER_USER_ID ||
+    target.id === admin.id
+  ) {
+    await flashTo(back, "That school administrator account was not found.", true);
+  }
+
+  // Neon HTTP batch: update the hash and revoke every existing session together.
+  const [updated] = await db.batch([
+    db
+      .update(users)
+      .set({ passwordHash: hashPassword(password) })
+      .where(eq(users.id, userId))
+      .returning({ id: users.id }),
+    db.delete(sessions).where(eq(sessions.userId, userId)),
+  ]);
+
+  if (!updated.length) {
+    await flashTo(back, "Password reset was not completed. Refresh and try again.", true);
+  }
+
+  await logAudit(
+    admin.id,
+    "School administrator password reset",
+    "user",
+    userId,
+    `Reset password for school ${schoolId} administrator and revoked existing sessions.`,
+    schoolId,
+  );
+
+  await flashTo(back, "Password reset. The administrator must sign in again.");
 }
 
 export async function assignSchoolAdmin(formData: FormData) {
