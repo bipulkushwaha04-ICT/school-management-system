@@ -106,18 +106,63 @@ export async function GET(req: Request) {
       { status: 403, headers: { "Cache-Control": "private, no-store" } }
     );
   }
-  if (user.role !== "admin") {
-    return NextResponse.json(
-      { error: "Admin only" },
-      { status: 403, headers: { "Cache-Control": "private, no-store" } }
-    );
-  }
 
   const schoolId = await currentSchoolId();
 
   const url = new URL(req.url);
   const op = url.searchParams.get("op");
   const type = url.searchParams.get("type") ?? "students";
+
+  const isAdmin = user.role === "admin";
+  const isScopedAttendanceExport =
+    op === "export" &&
+    type === "attendance" &&
+    (user.role === "student" || user.role === "parent");
+
+  if (!isAdmin && !isScopedAttendanceExport) {
+    return NextResponse.json(
+      { error: "Admin only" },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } }
+    );
+  }
+
+  // Students may export only their own attendance; parents only linked children.
+  if (isScopedAttendanceExport) {
+    const rawStudent = url.searchParams.get("student");
+    const parsedStudent = Number(rawStudent);
+    if (!Number.isSafeInteger(parsedStudent) || parsedStudent <= 0) {
+      return NextResponse.json(
+        { error: "A valid student is required." },
+        { status: 400, headers: { "Cache-Control": "private, no-store" } }
+      );
+    }
+    if (user.role === "student") {
+      if (!user.studentId || parsedStudent !== user.studentId) {
+        return NextResponse.json(
+          { error: "Forbidden" },
+          { status: 403, headers: { "Cache-Control": "private, no-store" } }
+        );
+      }
+    } else {
+      const [link] = await db
+        .select({ id: parentChildren.id })
+        .from(parentChildren)
+        .where(
+          and(
+            eq(parentChildren.userId, user.id),
+            eq(parentChildren.studentId, parsedStudent),
+            eq(parentChildren.schoolId, schoolId),
+          ),
+        )
+        .limit(1);
+      if (!link) {
+        return NextResponse.json(
+          { error: "Forbidden" },
+          { status: 403, headers: { "Cache-Control": "private, no-store" } }
+        );
+      }
+    }
+  }
 
   if (op === "backup") {
     const tables = [

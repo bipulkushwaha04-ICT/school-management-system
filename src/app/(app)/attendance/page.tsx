@@ -112,7 +112,18 @@ async function Register({ classId, sectionId, date, user }: { classId: number | 
       : Promise.resolve([]),
   ]);
 
-  const availableClasses = isAdmin ? allClasses : myClasses.map((m) => allClasses.find((c) => c.id === m.classId)!).filter(Boolean);
+  // A teacher can have several subject assignments in the same class; collapse
+  // them to one option per class so React keys and the select stay unique.
+  const availableClasses = isAdmin
+    ? allClasses
+    : Array.from(
+        new Map(
+          myClasses.map((m) => [
+            m.classId,
+            allClasses.find((c) => c.id === m.classId),
+          ]),
+        ).values(),
+      ).filter((c): c is (typeof allClasses)[number] => Boolean(c));
   const effClass = classId ?? availableClasses[0]?.id ?? null;
   const effSections = allSections.filter((s) => s.classId === effClass);
   const effSection = sectionId ?? effSections[0]?.id ?? null;
@@ -373,7 +384,7 @@ async function Mine({ studentId }: { studentId: number }) {
         <div className="card overflow-hidden md:col-span-2">
           <div className="px-5 pt-4 pb-2 flex items-center justify-between">
             <h3 className="font-bold text-sm text-ink">Recent entries</h3>
-            <Link href={`/api/data?op=export&type=attendance&student=${studentId}`} className="text-xs font-bold text-forest hover:underline">Download CSV</Link>
+            <a href={`/api/data?op=export&type=attendance&student=${studentId}`} className="text-xs font-bold text-forest hover:underline">Download CSV</a>
           </div>
           <div className="overflow-x-auto max-h-80 overflow-y-auto">
             <table className="tbl">

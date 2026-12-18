@@ -109,8 +109,8 @@ async function checkCrossSchoolReferences(
       fk.oid,
       child.relname AS child_table,
       parent.relname AS parent_table,
-      array_agg(child_attr.attname ORDER BY key_pair.ord) AS child_columns,
-      array_agg(parent_attr.attname ORDER BY key_pair.ord) AS parent_columns,
+      array_agg(child_attr.attname::text ORDER BY key_pair.ord) AS child_columns,
+      array_agg(parent_attr.attname::text ORDER BY key_pair.ord) AS parent_columns,
       EXISTS (
         SELECT 1 FROM pg_attribute a
         WHERE a.attrelid = child.oid

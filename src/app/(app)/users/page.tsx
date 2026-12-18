@@ -187,8 +187,8 @@ export async function resetAccountPassword(formData: FormData) {
     .where(and(eq(users.id, userId), eq(users.schoolId, schoolId)))
     .limit(1);
 
-  if (!account || !["student", "teacher"].includes(account.role)) {
-    await flashTo("/users", "Only student and teacher passwords can be reset here.", true);
+  if (!account || !["student", "teacher", "parent"].includes(account.role)) {
+    await flashTo("/users", "Only student, teacher and parent passwords can be reset here.", true);
   }
 
   await db
@@ -530,7 +530,7 @@ export default async function UsersPage() {
                       {new Date(account.createdAt).toLocaleDateString("en-GB")}
                     </td>
                     <td className="text-right">
-                      {["student", "teacher"].includes(account.role) && (
+                      {["student", "teacher", "parent"].includes(account.role) && (
                         <FormModal
                           title={`Reset password — ${account.name}`}
                           btnClass="btn-ghost btn-sm"
