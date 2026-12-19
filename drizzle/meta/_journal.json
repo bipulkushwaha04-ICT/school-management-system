@@ -43,6 +43,13 @@
       "when": 1795528308888,
       "tag": "0005_fix_school_sequence",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797685759681,
+      "tag": "0006_contact_inquiries",
+      "breakpoints": true
     }
   ]
 }

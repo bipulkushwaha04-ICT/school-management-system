@@ -512,6 +512,21 @@ export const platformSettings = pgTable("platform_settings", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const contactInquiries = pgTable(
+  "contact_inquiries",
+  {
+    id: serial("id").primaryKey(),
+    name: text("name").notNull(),
+    email: text("email").notNull(),
+    institution: text("institution"),
+    subject: text("subject").notNull(),
+    message: text("message").notNull(),
+    status: varchar("status", { length: 20 }).notNull().default("new"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("idx_contact_inquiries_created").on(t.createdAt)],
+);
+
 export const feePayments = pgTable(
   "fee_payments",
   {

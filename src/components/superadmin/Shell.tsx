@@ -25,6 +25,7 @@ const items: NavItem[] = [
   { label: "Analytics", href: "/superadmin/analytics", icon: "chart", section: "Insights" },
   { label: "Reports", href: "/superadmin/reports", icon: "file", section: "Insights" },
   { label: "Audit Logs", href: "/superadmin/audit", icon: "shield", section: "Insights" },
+  { label: "Messages", href: "/superadmin/messages", icon: "mail", section: "Insights" },
   { label: "Platform Settings", href: "/superadmin/settings", icon: "gear", section: "System" },
   { label: "My Profile", href: "/superadmin/profile", icon: "user", section: "Account" },
 ];
@@ -97,8 +98,8 @@ function Brand() {
     <div className="flex items-center gap-3 px-2">
       <SchoolMark light />
       <div className="min-w-0">
-        <div className="font-display text-lg font-semibold leading-tight text-paper">
-          ShikshaSetu
+        <div className="font-display text-lg font-extrabold leading-tight tracking-[-0.02em] text-paper">
+          SikhyaSetu
         </div>
         <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-saffron">
           Platform control
@@ -191,7 +192,7 @@ export default function SuperAdminShell({
           </div>
         )}
 
-        <main className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <main id="main-content" className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
           {children}
         </main>
         <Flash />

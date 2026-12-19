@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { createContext, Suspense, useContext, useEffect, useState } from "react";
+import { createContext, Suspense, useContext, useEffect, useId, useRef, useState } from "react";
 
 /* ---------------------------------- Icons --------------------------------- */
 
@@ -264,14 +264,14 @@ export function Stat({ label, value, sub, icon, tone = "green" }: { label: strin
     red: "bg-danger-soft text-danger",
   };
   return (
-    <div className="card p-4 flex items-start gap-3 fade-up">
-      <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${iconTones[tone] ?? iconTones.green}`}>
-        <Icon name={icon} className="w-5 h-5" />
+    <div className="card p-4 flex items-start gap-3.5 fade-up">
+      <div className={`w-10 h-10 rounded-[10px] flex items-center justify-center shrink-0 ${iconTones[tone] ?? iconTones.green}`}>
+        <Icon name={icon} className="w-[18px] h-[18px]" />
       </div>
       <div className="min-w-0">
-        <div className="text-[11px] font-bold uppercase tracking-wider text-muted">{label}</div>
-        <div className="text-xl font-extrabold text-ink leading-tight truncate">{value}</div>
-        {sub && <div className="text-xs text-muted mt-0.5 truncate">{sub}</div>}
+        <div className="text-[10.5px] font-bold uppercase tracking-[0.09em] text-muted">{label}</div>
+        <div className="text-[23px] font-extrabold tracking-[-0.03em] text-ink leading-tight truncate mt-0.5">{value}</div>
+        {sub && <div className="text-[11.5px] text-muted mt-0.5 truncate">{sub}</div>}
       </div>
     </div>
   );
@@ -279,12 +279,12 @@ export function Stat({ label, value, sub, icon, tone = "green" }: { label: strin
 
 export function Empty({ icon = "folder", title, sub }: { icon?: string; title: string; sub?: string }) {
   return (
-    <div className="flex flex-col items-center justify-center py-12 text-center">
-      <div className="w-12 h-12 rounded-xl bg-forest-mist border border-line flex items-center justify-center text-muted mb-3">
-        <Icon name={icon} className="w-6 h-6" stroke={1.6} />
+    <div className="flex flex-col items-center justify-center py-14 px-4 text-center">
+      <div className="w-12 h-12 rounded-[14px] bg-forest-mist border border-line flex items-center justify-center text-muted mb-3">
+        <Icon name={icon} className="w-5 h-5" stroke={1.6} />
       </div>
       <div className="font-bold text-ink text-sm">{title}</div>
-      {sub && <div className="text-xs text-muted mt-1 max-w-xs">{sub}</div>}
+      {sub && <div className="text-xs leading-5 text-muted mt-1 max-w-xs">{sub}</div>}
     </div>
   );
 }
@@ -309,10 +309,10 @@ export function Donut({ value, size = 92, label, color = "#1d5c3f" }: { value: n
 
 export function PageHead({ title, sub, children }: { title: string; sub?: string; children?: React.ReactNode }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-3 mb-5">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-ink tracking-tight">{title}</h1>
-        {sub && <p className="text-sm text-muted mt-0.5">{sub}</p>}
+    <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
+      <div className="min-w-0">
+        <h1 className="font-display text-[26px] font-extrabold text-ink tracking-[-0.025em] leading-tight">{title}</h1>
+        {sub && <p className="text-[13.5px] text-muted mt-1.5">{sub}</p>}
       </div>
       {children && <div className="flex items-center gap-2 flex-wrap">{children}</div>}
     </div>
@@ -331,24 +331,67 @@ export function Field({ label, children, className = "" }: { label: string; chil
 /* ---------------------------------- Modal --------------------------------- */
 
 export function Modal({ open, onClose, title, children, wide = false }: { open: boolean; onClose: () => void; title: string; children: React.ReactNode; wide?: boolean }) {
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+
   useEffect(() => {
     if (!open) return;
-    const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
+    const previous = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus();
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key !== "Tab" || !panelRef.current) return;
+      const focusable = Array.from(
+        panelRef.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+      previous?.focus?.();
+    };
   }, [open, onClose]);
+
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-4 sm:p-8 no-print">
-      <div className="fixed inset-0 bg-forest-deep/45 backdrop-blur-[2px]" onClick={onClose} />
-      <div className={`relative card w-full ${wide ? "max-w-3xl" : "max-w-lg"} my-auto fade-up`}>
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-line">
-          <h3 className="font-bold text-ink">{title}</h3>
-          <button onClick={onClose} className="text-muted hover:text-ink p-1 rounded-md hover:bg-paper cursor-pointer" aria-label="Close">
+      <div className="fixed inset-0 bg-forest-deep/50 backdrop-blur-[2px]" onClick={onClose} aria-hidden="true" />
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className={`relative card w-full ${wide ? "max-w-3xl" : "max-w-lg"} my-auto fade-up shadow-[var(--shadow-pop)]`}
+      >
+        <div className="flex items-center justify-between px-5 py-4 border-b border-line">
+          <h3 id={titleId} className="font-bold text-ink">{title}</h3>
+          <button ref={closeRef} type="button" onClick={onClose} className="text-muted hover:text-ink p-1.5 rounded-lg hover:bg-paper cursor-pointer" aria-label="Close dialog">
             <Icon name="x" className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-5">{children}</div>
+        <div className="p-5 sm:p-6">{children}</div>
       </div>
     </div>
   );

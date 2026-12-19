@@ -108,10 +108,10 @@ export default function Sidebar({
 
       <div className="min-w-0">
         <div className="text-[13px] font-extrabold leading-tight text-white truncate">
-          SJJS · SMS
+          SikhyaSetu
         </div>
 
-        <div className="text-[10.5px] text-white/45 truncate leading-tight mt-0.5">
+        <div className="text-[10.5px] text-white/50 truncate leading-tight mt-0.5">
           {school.name}
         </div>
       </div>
@@ -149,7 +149,7 @@ export default function Sidebar({
   return (
     <>
       {/* Desktop */}
-      <aside className="hidden lg:flex flex-col w-60 shrink-0 bg-forest-deep min-h-screen sticky top-0 max-h-screen no-print">
+      <aside className="hidden lg:flex flex-col w-64 shrink-0 bg-forest-deep min-h-screen sticky top-0 max-h-screen no-print border-r border-white/5">
         {brand}
         {nav}
         {userFoot}
@@ -169,11 +169,11 @@ export default function Sidebar({
 
           <div className="min-w-0">
             <div className="text-[13px] font-extrabold leading-none">
-              SJJS · SMS
+              SikhyaSetu
             </div>
 
-            <div className="text-[10px] text-white/50 mt-0.5">
-              {roleLabel[user.role] ?? user.role}
+            <div className="text-[10px] text-white/50 mt-0.5 truncate max-w-[160px]">
+              {school.name}
             </div>
           </div>
         </div>
@@ -208,7 +208,7 @@ export default function Sidebar({
             onClick={() => setOpen(false)}
           />
 
-          <div className="absolute left-0 top-0 bottom-0 w-72 bg-forest-deep flex flex-col shadow-2xl">
+          <div className="absolute left-0 top-0 bottom-0 w-72 max-w-[85vw] bg-forest-deep flex flex-col shadow-2xl">
             {brand}
             {nav}
             {userFoot}

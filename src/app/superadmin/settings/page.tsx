@@ -22,7 +22,7 @@ export default async function PlatformSettingsPage() {
         <section>
           <h2 className="font-display text-base font-semibold text-ink">Identity and contact</h2>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <Field label="Platform name"><input name="platform_name" defaultValue={values.platform_name ?? "ShikshaSetu"} className="inp" /></Field>
+            <Field label="Platform name"><input name="platform_name" defaultValue={values.platform_name ?? "SikhyaSetu"} className="inp" /></Field>
             <Field label="Platform email"><input name="platform_email" type="email" defaultValue={values.platform_email ?? ""} className="inp" /></Field>
             <Field label="Contact number"><input name="platform_contact" defaultValue={values.platform_contact ?? ""} className="inp" /></Field>
             <Field label="Default currency"><input name="default_currency" defaultValue={values.default_currency ?? "NPR"} className="inp" /></Field>

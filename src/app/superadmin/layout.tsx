@@ -4,7 +4,7 @@ import { requirePlatformAdmin } from "@/lib/platform-auth";
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "Platform control | ShikshaSetu",
+  title: "Platform control | SikhyaSetu",
 };
 
 export default async function SuperAdminLayout({
