@@ -5,7 +5,9 @@ import { revalidatePath } from "next/cache";
 import { db } from "@/db";
 import { contactInquiries } from "@/db/schema";
 import { flashTo } from "@/actions/auth";
+import { logAudit } from "@/lib/auth";
 import { requirePlatformAdmin } from "@/lib/platform-auth";
+import { consumeRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export type ContactState = {
   ok: boolean;
@@ -22,6 +24,17 @@ export async function submitContactInquiry(
   // Honeypot field: real users never fill this hidden input.
   if (String(formData.get("website") ?? "").trim()) {
     return { ok: true, message: "Thanks — your message has been received." };
+  }
+
+  const ip = await getClientIp();
+  const limit = await consumeRateLimit(`contact:ip:${ip}`, 5, 10 * 60_000);
+  if (!limit.allowed) {
+    await logAudit(null, "Contact form rate limited", "contact", undefined, `ip=${ip}`);
+    const minutes = Math.max(1, Math.ceil(limit.retryAfterSeconds / 60));
+    return {
+      ok: false,
+      message: `Too many messages from this connection. Please try again in about ${minutes} minute${minutes === 1 ? "" : "s"}.`,
+    };
   }
 
   const name = String(formData.get("name") ?? "").trim();

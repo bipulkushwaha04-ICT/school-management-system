@@ -5,6 +5,7 @@ import { isPlatformAdminUser } from "@/lib/platform-identity";
 import { login } from "@/actions/auth";
 import { Icon, Flash } from "@/components/ui";
 import { SchoolMark } from "@/components/SchoolMark";
+import { safeNextPath } from "@/lib/safe-redirect";
 import { LoginForm } from "./LoginForm";
 
 export const dynamic = "force-dynamic";
@@ -30,10 +31,7 @@ export default async function PortalPage({
   const sp = await searchParams;
 
   const requestedNext = typeof sp.next === "string" ? sp.next : "";
-  const safeNext =
-    requestedNext.startsWith("/") && !requestedNext.startsWith("//")
-      ? requestedNext
-      : null;
+  const safeNext = safeNextPath(requestedNext);
 
   if (user) {
     redirect(

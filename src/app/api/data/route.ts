@@ -35,6 +35,7 @@ import { PLATFORM_OWNER_USER_ID } from "@/lib/platform-auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { computeClassResults, getScale } from "@/lib/grading";
 import { csvCell, toCsv as toCsvLines } from "@/lib/csv";
+import { isSameOriginRequest } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
 
@@ -502,6 +503,10 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
+
   const user = await getSessionUser();
 
   if (!user) {
@@ -539,6 +544,13 @@ export async function POST(req: Request) {
     return NextResponse.json(
       { error: "No backup file provided." },
       { status: 400 }
+    );
+  }
+
+  if (file.size > 25 * 1024 * 1024) {
+    return NextResponse.json(
+      { error: "Backup file exceeds 25 MB." },
+      { status: 413, headers: { "Cache-Control": "private, no-store" } }
     );
   }
 

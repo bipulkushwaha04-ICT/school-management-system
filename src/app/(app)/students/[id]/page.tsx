@@ -296,7 +296,7 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
                     <div className="text-[11px] text-muted">{nt.subject ?? "General"} · {fmtDate(nt.created)}</div>
                   </div>
                   {nt.url && (
-                    <a href={nt.url} target="_blank" rel="noreferrer" className="text-xs font-bold text-forest hover:underline">
+                    <a href={nt.type === "file" ? `/api/files/${nt.noteId}` : nt.url} target="_blank" rel="noreferrer" className="text-xs font-bold text-forest hover:underline">
                       Open
                     </a>
                   )}

@@ -50,7 +50,7 @@ export async function createSchoolAdmin(formData: FormData) {
   const email = text(formData.get("email"))?.toLowerCase();
   const password = String(formData.get("password") ?? "");
   const schoolId = Number(formData.get("schoolId"));
-  if (!name || !email || !Number.isInteger(schoolId) || schoolId <= 0 || password.length < 8) {
+  if (!name || !email || email.length > 254 || !Number.isInteger(schoolId) || schoolId <= 0 || password.length < 8 || password.length > 256) {
     await flashTo("/superadmin/users", "Name, school, email and a password of at least 8 characters are required.", true);
   }
   const [school] = await db.select({ id: schools.id }).from(schools).where(eq(schools.id, schoolId)).limit(1);

@@ -77,7 +77,15 @@ export async function deleteNote(formData: FormData) {
   const [row] = await db.select().from(notes).where(and(eq(notes.id, id), eq(notes.schoolId, schoolId))).limit(1);
   if (!row) await flashTo("/notes", "Note was not found.", true);
   if (user.role !== "admin" && row.uploadedById !== user.id) await flashTo("/notes", "You can only delete your own notes.", true);
-  if (row.url && row.url.startsWith("/uploads/")) {
+  if (row.url && row.url.startsWith("/private-uploads/")) {
+    try {
+      const fs = await import("fs");
+      const path = await import("path");
+      const privateRoot = path.resolve(process.cwd(), "storage", "private-uploads");
+      const full = path.resolve(privateRoot, row.url.slice("/private-uploads/".length));
+      if (full.startsWith(privateRoot + path.sep)) fs.unlinkSync(full);
+    } catch {}
+  } else if (row.url && row.url.startsWith("/uploads/")) {
     try {
       const fs = await import("fs");
       const path = await import("path");
@@ -210,7 +218,7 @@ export default async function NotesPage({ searchParams }: { searchParams: Promis
                   <span className="text-[11px] text-muted">{r.by ?? "—"} · {fmtDate(r.n.createdAt)}</span>
                   <div className="flex items-center gap-2">
                     {r.n.url && (
-                      <a href={r.n.url} target="_blank" rel="noreferrer" className="btn-ghost btn-sm">
+                      <a href={r.n.type === "file" ? `/api/files/${r.n.id}` : r.n.url} target="_blank" rel="noreferrer" className="btn-ghost btn-sm">
                         <Icon name={r.n.type === "file" ? "download" : "link"} className="w-3.5 h-3.5" />
                         {r.n.type === "file" ? (r.n.fileName ?? "Download") : "Open"}
                       </a>

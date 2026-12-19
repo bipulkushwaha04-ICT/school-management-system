@@ -32,12 +32,12 @@ export async function createStudentAccount(formData: FormData) {
     await flashTo("/users", "Please select a valid student.", true);
   }
 
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     await flashTo("/users", "Enter a valid login email.", true);
   }
 
-  if (password.length < 8) {
-    await flashTo("/users", "Initial password must be at least 8 characters.", true);
+  if (password.length < 8 || password.length > 256) {
+    await flashTo("/users", "Initial password must be between 8 and 256 characters.", true);
   }
 
   const [student] = await db
@@ -105,12 +105,12 @@ export async function createTeacherAccount(formData: FormData) {
     await flashTo("/users", "Please select a valid teacher.", true);
   }
 
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     await flashTo("/users", "Enter a valid login email.", true);
   }
 
-  if (password.length < 8) {
-    await flashTo("/users", "Initial password must be at least 8 characters.", true);
+  if (password.length < 8 || password.length > 256) {
+    await flashTo("/users", "Initial password must be between 8 and 256 characters.", true);
   }
 
   const [teacher] = await db
@@ -177,8 +177,8 @@ export async function resetAccountPassword(formData: FormData) {
     await flashTo("/users", "Invalid account.", true);
   }
 
-  if (password.length < 8) {
-    await flashTo("/users", "New password must be at least 8 characters.", true);
+  if (password.length < 8 || password.length > 256) {
+    await flashTo("/users", "New password must be between 8 and 256 characters.", true);
   }
 
   const [account] = await db
@@ -229,10 +229,10 @@ export async function createParentAccount(formData: FormData) {
     ),
   ];
 
-  if (!name || !email || password.length < 8 || studentIds.length === 0) {
-    await flashTo("/users", "Name, email, a password of at least 8 characters and at least one child are required.", true);
+  if (!name || !email || password.length < 8 || password.length > 256 || studentIds.length === 0) {
+    await flashTo("/users", "Name, email, a password of 8–256 characters and at least one child are required.", true);
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     await flashTo("/users", "Enter a valid login email.", true);
   }
 

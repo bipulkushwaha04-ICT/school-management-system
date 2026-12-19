@@ -54,3 +54,6 @@ check-subjects.ts
 
 # WorkBuddy session data
 .workbuddy-ai/
+
+# Local private uploads (never commit school documents)
+/storage/

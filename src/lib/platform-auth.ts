@@ -1,6 +1,6 @@
 ﻿import "server-only";
 import { redirect } from "next/navigation";
-import { getSessionUser } from "./auth";
+import { getSessionUser, logAudit } from "./auth";
 import {
   PLATFORM_OWNER_USER_ID,
   isPlatformAdminUser,
@@ -17,7 +17,10 @@ export async function requirePlatformAdmin() {
   const user = await getSessionUser();
 
   if (!user) redirect("/login?next=%2Fsuperadmin");
-  if (!isPlatformAdminUser(user)) redirect("/dashboard");
+  if (!isPlatformAdminUser(user)) {
+    await logAudit(user.id, "Unauthorized platform access attempt", "auth", undefined, `role=${user.role}`);
+    redirect("/dashboard");
+  }
 
   return user;
 }

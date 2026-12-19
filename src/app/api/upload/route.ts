@@ -10,23 +10,10 @@ import { db } from "@/db";
 import { notes, academicYears, classes, sections, subjects, classSubjects, teachers } from "@/db/schema";
 import { getSessionUser, logAudit } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
+import { ALLOWED_UPLOAD_EXTENSIONS, uploadContentType } from "@/lib/upload-policy";
+import { isSameOriginRequest } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
-
-const ALLOWED = [
-  ".pdf",
-  ".doc",
-  ".docx",
-  ".ppt",
-  ".pptx",
-  ".txt",
-  ".md",
-  ".csv",
-  ".jpg",
-  ".jpeg",
-  ".png",
-  ".webp",
-];
 
 /** Rejects binary files whose bytes don't match the claimed type. */
 function hasExpectedSignature(ext: string, buf: Buffer): boolean {
@@ -54,6 +41,15 @@ function hasExpectedSignature(ext: string, buf: Buffer): boolean {
 }
 
 export async function POST(req: Request) {
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: { "Cache-Control": "private, no-store" } });
+  }
+
+  const contentLength = Number(req.headers.get("content-length") ?? 0);
+  if (Number.isFinite(contentLength) && contentLength > 16 * 1024 * 1024) {
+    return NextResponse.json({ error: "File exceeds 15 MB." }, { status: 413, headers: { "Cache-Control": "private, no-store" } });
+  }
+
   const user = await getSessionUser();
 
   if (!user) {
@@ -118,10 +114,10 @@ export async function POST(req: Request) {
 
   const ext = path.extname(file.name).toLowerCase();
 
-  if (!ALLOWED.includes(ext)) {
+  if (!ALLOWED_UPLOAD_EXTENSIONS.includes(ext)) {
     return NextResponse.json(
       {
-        error: `File type ${ext || "unknown"} is not allowed. Allowed: ${ALLOWED.join(", ")}`,
+        error: `File type ${ext || "unknown"} is not allowed. Allowed: ${ALLOWED_UPLOAD_EXTENSIONS.join(", ")}`,
       },
       { status: 400 }
     );
@@ -203,14 +199,15 @@ export async function POST(req: Request) {
   }
 
   // Serverless hosts (Vercel) have a read-only filesystem, so production
-  // uploads go to Vercel Blob. Local development keeps using public/uploads.
+  // uploads go to Vercel Blob. Local development stores files outside public/
+  // so they are only served through the authenticated /api/files/[id] route.
   let fileUrl: string;
   let cleanup: () => Promise<unknown>;
   try {
     if (process.env.BLOB_READ_WRITE_TOKEN) {
       const blob = await put(`uploads/${tenantFolder}/${safeName}`, buf, {
         access: "public",
-        contentType: file.type || undefined,
+        contentType: uploadContentType(ext),
         addRandomSuffix: false,
       });
       fileUrl = blob.url;
@@ -221,11 +218,11 @@ export async function POST(req: Request) {
         { status: 503 }
       );
     } else {
-      const dir = path.join(process.cwd(), "public", "uploads", tenantFolder);
+      const dir = path.join(process.cwd(), "storage", "private-uploads", tenantFolder);
       await fs.mkdir(dir, { recursive: true });
       const filePath = path.join(dir, safeName);
       await fs.writeFile(filePath, buf);
-      fileUrl = `/uploads/${tenantFolder}/${safeName}`;
+      fileUrl = `/private-uploads/${tenantFolder}/${safeName}`;
       cleanup = () => fs.unlink(filePath);
     }
   } catch (error) {
@@ -270,7 +267,7 @@ export async function POST(req: Request) {
     {
       ok: true,
       title,
-      url: fileUrl,
+      url: `/api/files/${row.id}`,
       noteId: row.id,
     },
     {

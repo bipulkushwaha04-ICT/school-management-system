@@ -17,16 +17,21 @@ export { hashPassword, verifyPassword } from "./password";
 /* -------------------------------- Sessions -------------------------------- */
 
 export async function createSession(userId: number): Promise<void> {
+  const jar = await cookies();
+  // Rotate any session already present in this browser to prevent fixation.
+  const existing = jar.get(COOKIE)?.value;
+  if (existing) await db.delete(sessions).where(eq(sessions.token, existing));
+
   const token = crypto.randomBytes(32).toString("hex");
   const expiresAt = new Date(Date.now() + SESSION_DAYS * 86400_000);
   await db.insert(sessions).values({ token, userId, expiresAt });
-  const jar = await cookies();
   jar.set(COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production" && process.env.FORCE_INSECURE_COOKIES !== "1",
     expires: expiresAt,
     path: "/",
+    priority: "high",
   });
 }
 
@@ -34,13 +39,20 @@ export async function destroySession(): Promise<void> {
   const jar = await cookies();
   const token = jar.get(COOKIE)?.value;
   if (token) await db.delete(sessions).where(eq(sessions.token, token));
-  jar.delete(COOKIE);
+  jar.set(COOKIE, "", {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production" && process.env.FORCE_INSECURE_COOKIES !== "1",
+    maxAge: 0,
+    path: "/",
+    priority: "high",
+  });
 }
 
 export async function getSessionUser() {
   const jar = await cookies();
   const token = jar.get(COOKIE)?.value;
-  if (!token) return null;
+  if (!token || !/^[0-9a-f]{64}$/.test(token)) return null;
   const rows = await db
     .select({
       id: users.id,
@@ -112,7 +124,10 @@ export async function requireUserOrThrow() {
 }
 export async function requireRole(...roles: string[]) {
   const user = await requireUser();
-  if (!roles.includes(user.role)) redirect("/dashboard");
+  if (!roles.includes(user.role)) {
+    await logAudit(user.id, "Unauthorized access attempt", "auth", undefined, `role=${user.role} required=${roles.join("|")}`);
+    redirect("/dashboard");
+  }
   return user;
 }
 

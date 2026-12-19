@@ -7,6 +7,8 @@ import { db } from "@/db";
 import { users, sessions, students, schools } from "@/db/schema";
 import { createSession, destroySession, getSessionUser, hashPassword, logAudit, verifyPassword } from "@/lib/auth";
 import { isPlatformAdminUser } from "@/lib/platform-identity";
+import { consumeRateLimit, getClientIp, resetRateLimit } from "@/lib/rate-limit";
+import { safeNextPath } from "@/lib/safe-redirect";
 
 const DUMMY_HASH = hashPassword("timing-equaliser-not-a-real-password");
 
@@ -25,11 +27,24 @@ export async function login(formData: FormData) {
     );
   if (!email || !password || password.length > 256) fail("Enter your email and password.");
 
+  const ip = await getClientIp();
+  const ipLimit = await consumeRateLimit(`login:ip:${ip}`, 30, 15 * 60_000);
+  if (!ipLimit.allowed) {
+    await logAudit(null, "Login rate limited", "auth", undefined, `ip=${ip}`);
+    fail("Too many sign-in attempts. Please wait a few minutes and try again.");
+  }
+  const emailLimit = await consumeRateLimit(`login:email:${email}`, 10, 15 * 60_000);
+  if (!emailLimit.allowed) {
+    await logAudit(null, "Login rate limited", "auth", undefined, `ip=${ip}`);
+    fail("Too many sign-in attempts. Please wait a few minutes and try again.");
+  }
+
   const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
   const user = rows[0];
   // Always run the hash check so response time doesn't reveal which emails exist.
   const passwordOk = verifyPassword(password, user?.passwordHash ?? DUMMY_HASH);
   if (!user || !user.isActive || !passwordOk) {
+    await logAudit(null, "Failed login", "auth", undefined, `email=${email.slice(0, 254)} ip=${ip}`);
     fail("Invalid email or password. Please try again.");
   }
 
@@ -64,13 +79,11 @@ export async function login(formData: FormData) {
   }
   await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, user.id));
   await createSession(user.id);
+  await resetRateLimit(`login:email:${email}`).catch(() => undefined);
   await logAudit(user.id, "Login", "user", user.id, `${user.name} signed in`);
 
   const requestedNext = String(formData.get("next") ?? "");
-  const safeNext =
-    requestedNext.startsWith("/") && !requestedNext.startsWith("//")
-      ? requestedNext
-      : null;
+  const safeNext = safeNextPath(requestedNext);
 
   redirect(safeNext ?? "/dashboard");
 }
