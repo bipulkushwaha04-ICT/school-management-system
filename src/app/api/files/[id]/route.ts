@@ -6,7 +6,6 @@ import { db } from "@/db";
 import { notes, classSubjects, enrollments, parentChildren } from "@/db/schema";
 import { getSessionUser } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
-import { isPlatformAdminUser } from "@/lib/platform-identity";
 import { uploadContentType } from "@/lib/upload-policy";
 
 export const dynamic = "force-dynamic";
@@ -28,7 +27,6 @@ export async function GET(
 ) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: noStore });
-  if (isPlatformAdminUser(user)) return NextResponse.json({ error: "Forbidden" }, { status: 403, headers: noStore });
 
   const noteId = Number((await params).id);
   if (!Number.isSafeInteger(noteId) || noteId <= 0) return notFound();

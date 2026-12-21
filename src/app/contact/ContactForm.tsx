@@ -1,7 +1,8 @@
 "use client";
 
-import { useActionState, useEffect, useRef } from "react";
+import { useActionState, useCallback, useRef, useState } from "react";
 import { submitContactInquiry, type ContactState } from "@/actions/contact";
+import { containsCredentialPattern } from "@/lib/contact-safety";
 
 const initialState: ContactState = { ok: false, message: "" };
 
@@ -19,12 +20,23 @@ const SUBJECTS = [
 
 export function ContactForm({ defaultSubject }: { defaultSubject?: string }) {
   const initialSubject = defaultSubject && SUBJECTS.includes(defaultSubject) ? defaultSubject : "";
-  const [state, formAction, pending] = useActionState(submitContactInquiry, initialState);
   const formRef = useRef<HTMLFormElement>(null);
+  const [message, setMessage] = useState("");
+  const credentialWarning = containsCredentialPattern(message);
 
-  useEffect(() => {
-    if (state.ok) formRef.current?.reset();
-  }, [state.ok]);
+  const submitAndReset = useCallback(
+    async (previous: ContactState, formData: FormData) => {
+      const result = await submitContactInquiry(previous, formData);
+      if (result.ok) {
+        formRef.current?.reset();
+        setMessage("");
+      }
+      return result;
+    },
+    [],
+  );
+
+  const [state, formAction, pending] = useActionState(submitAndReset, initialState);
 
   const err = state.fieldErrors ?? {};
 
@@ -100,15 +112,32 @@ export function ContactForm({ defaultSubject }: { defaultSubject?: string }) {
           name="message"
           required
           rows={5}
+          value={message}
+          onChange={(event) => setMessage(event.target.value)}
           className={`${inputClass} resize-y`}
           placeholder="Tell us about your school — number of students, classes, and what you would like to improve."
-          aria-invalid={Boolean(err.message)}
-          aria-describedby={err.message ? "contact-message-error" : "contact-message-help"}
+          aria-invalid={Boolean(err.message) || credentialWarning}
+          aria-describedby={
+            err.message
+              ? "contact-message-error"
+              : credentialWarning
+                ? "contact-credential-warning"
+                : "contact-message-help"
+          }
         />
         {err.message ? (
           <p id="contact-message-error" className="mt-1.5 text-xs font-semibold text-danger">{err.message}</p>
         ) : (
           <p id="contact-message-help" className="mt-1.5 text-xs text-muted">Please do not include passwords or sensitive student information.</p>
+        )}
+        {credentialWarning && (
+          <div
+            id="contact-credential-warning"
+            role="alert"
+            className="mt-2 rounded-[10px] border border-saffron/40 bg-saffron-soft px-3 py-2 text-xs font-semibold leading-5 text-saffron-dark"
+          >
+            It looks like you included a password or secret. Please remove it before sending — credential-like text is also removed automatically on the server.
+          </div>
         )}
       </div>
 

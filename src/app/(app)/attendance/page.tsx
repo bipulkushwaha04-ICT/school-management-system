@@ -6,12 +6,13 @@ import { requireUser, requireRole, logAudit } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
 import { attendancePct, fmtDate, todayStr, addDays, dateStr, getSchool } from "@/lib/grading";
+import { isValidDateString } from "@/lib/date-validation";
 import { PageHead, Badge, Donut, Icon, Empty, Field } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
 function validDate(value: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime());
+  return isValidDateString(value);
 }
 
 /* ---------------------------------- Actions --------------------------------- */
@@ -29,6 +30,20 @@ export async function markAttendance(formData: FormData) {
   const date = String(formData.get("date") ?? "").slice(0, 10);
   if (!Number.isInteger(classId) || classId <= 0 || !validDate(date)) {
     await flashTo("/attendance", "Select a valid class and date.", true);
+    return;
+  }
+  if (date > todayStr()) {
+    await flashTo("/attendance", "Attendance cannot be marked for a future date.", true);
+    return;
+  }
+  const [classRow] = await db
+    .select({ id: classes.id })
+    .from(classes)
+    .where(and(eq(classes.id, classId), eq(classes.schoolId, schoolId)))
+    .limit(1);
+  if (!classRow) {
+    await flashTo("/attendance", "Selected class was not found in your school.", true);
+    return;
   }
   if (sectionId !== null) {
     if (!Number.isInteger(sectionId) || sectionId <= 0) await flashTo("/attendance", "Invalid section.", true);
@@ -53,7 +68,7 @@ export async function markAttendance(formData: FormData) {
   }
 
   const roster = await db
-    .select({ id: enrollments.studentId })
+    .select({ id: enrollments.studentId, admissionDate: enrollments.admissionDate })
     .from(enrollments)
     .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
     .where(
@@ -62,21 +77,42 @@ export async function markAttendance(formData: FormData) {
         : and(eq(enrollments.classId, classId), eq(enrollments.status, "active"), eq(enrollments.schoolId, schoolId)),
     );
 
-  let n = 0;
+  const values: { studentId: number; attDate: string; status: string; markedById: number; schoolId: number }[] = [];
+  let skipped = 0;
   for (const r of roster) {
+    if (r.admissionDate && date < r.admissionDate) {
+      skipped++;
+      continue;
+    }
     const status = String(formData.get(`s${r.id}`) ?? "P");
     if (!["P", "A", "L", "LV"].includes(status)) continue;
-    await db
-      .insert(attendance)
-      .values({ studentId: r.id, attDate: date, status, markedById: user.id, schoolId })
-      .onConflictDoUpdate({
-        target: [attendance.schoolId, attendance.studentId, attendance.attDate],
-        set: { status, markedById: user.id },
-      });
-    n++;
+    values.push({ studentId: r.id, attDate: date, status, markedById: user.id, schoolId });
   }
+
+  if (values.length === 0) {
+    await flashTo(
+      `/attendance?mode=mark&classId=${classId}&sectionId=${sectionId ?? ""}&date=${date}`,
+      skipped > 0
+        ? "Attendance was not saved: the selected date is before the admission date for every student in this register."
+        : "No attendance entries were selected to save.",
+      true,
+    );
+    return;
+  }
+
+  await db
+    .insert(attendance)
+    .values(values)
+    .onConflictDoUpdate({
+      target: [attendance.schoolId, attendance.studentId, attendance.attDate],
+      set: { status: sql`excluded.status`, markedById: sql`excluded.marked_by_id` },
+    });
+  const n = values.length;
   await logAudit(user.id, "Saved attendance", "attendance", undefined, `${n} students on ${date}`);
-  await flashTo(`/attendance?mode=mark&classId=${classId}&sectionId=${sectionId ?? ""}&date=${date}`, `Attendance saved for ${n} students on ${date}.`);
+  await flashTo(
+    `/attendance?mode=mark&classId=${classId}&sectionId=${sectionId ?? ""}&date=${date}`,
+    `Attendance saved for ${n} student${n === 1 ? "" : "s"} on ${date}.${skipped > 0 ? ` Skipped ${skipped} student${skipped === 1 ? "" : "s"} not yet admitted on that date.` : ""}`,
+  );
 }
 
 /* ----------------------------------- Page ----------------------------------- */
@@ -91,7 +127,7 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
 
   if (mode === "report") return <Report searchParams={sp} />;
   const requestedDate = sp.date ? String(sp.date) : todayStr();
-  const date = validDate(requestedDate) ? requestedDate : todayStr();
+  const date = validDate(requestedDate) && requestedDate <= todayStr() ? requestedDate : todayStr();
   return <Register mode={mode} classId={sp.classId ? Number(sp.classId) : null} sectionId={sp.sectionId ? Number(sp.sectionId) : null} date={date} user={user} />;
 }
 
@@ -124,9 +160,17 @@ async function Register({ classId, sectionId, date, user }: { classId: number | 
           ]),
         ).values(),
       ).filter((c): c is (typeof allClasses)[number] => Boolean(c));
-  const effClass = classId ?? availableClasses[0]?.id ?? null;
+  const requestedClassId =
+    classId !== null && Number.isInteger(classId) && availableClasses.some((c) => c.id === classId)
+      ? classId
+      : null;
+  const effClass = requestedClassId ?? availableClasses[0]?.id ?? null;
   const effSections = allSections.filter((s) => s.classId === effClass);
-  const effSection = sectionId ?? effSections[0]?.id ?? null;
+  const requestedSectionId =
+    sectionId !== null && Number.isInteger(sectionId) && effSections.some((s) => s.id === sectionId)
+      ? sectionId
+      : null;
+  const effSection = requestedSectionId ?? effSections[0]?.id ?? null;
 
   const [existing, roster] = await Promise.all([
     db.select().from(attendance).where(and(eq(attendance.attDate, date), eq(attendance.schoolId, schoolId))),
@@ -369,7 +413,19 @@ async function Mine({ studentId }: { studentId: number }) {
   const schoolId = await currentSchoolId();
   const att = await attendancePct(studentId, undefined, undefined, schoolId);
   const school = await getSchool(schoolId);
-  const recent = await db.select().from(attendance).where(and(eq(attendance.studentId, studentId), eq(attendance.schoolId, schoolId))).orderBy(desc(attendance.attDate)).limit(60);
+  const recent = await db
+    .select()
+    .from(attendance)
+    .where(
+      and(
+        eq(attendance.studentId, studentId),
+        eq(attendance.schoolId, schoolId),
+        sql`${attendance.attDate} <= ${todayStr()}`,
+        sql`${attendance.attDate} >= coalesce((select min(e.admission_date) from enrollments e where e.student_id = ${studentId} and e.school_id = ${schoolId} and e.admission_date is not null), date '0001-01-01')`,
+      ),
+    )
+    .orderBy(desc(attendance.attDate))
+    .limit(60);
 
   return (
     <>
@@ -456,7 +512,19 @@ async function ChildAttendance({ studentId }: { studentId: number }) {
     getSchool(schoolId),
   ]);
   const att = await attendancePct(studentId, undefined, undefined, schoolId);
-  const recent = await db.select().from(attendance).where(and(eq(attendance.studentId, studentId), eq(attendance.schoolId, schoolId))).orderBy(desc(attendance.attDate)).limit(30);
+  const recent = await db
+    .select()
+    .from(attendance)
+    .where(
+      and(
+        eq(attendance.studentId, studentId),
+        eq(attendance.schoolId, schoolId),
+        sql`${attendance.attDate} <= ${todayStr()}`,
+        sql`${attendance.attDate} >= coalesce((select min(e.admission_date) from enrollments e where e.student_id = ${studentId} and e.school_id = ${schoolId} and e.admission_date is not null), date '0001-01-01')`,
+      ),
+    )
+    .orderBy(desc(attendance.attDate))
+    .limit(30);
   return (
     <div className="grid md:grid-cols-3 gap-3.5">
       <div className="card p-5 flex flex-col items-center">

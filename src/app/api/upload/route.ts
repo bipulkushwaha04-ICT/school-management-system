@@ -1,5 +1,3 @@
-﻿import { isPlatformAdminUser } from "@/lib/platform-identity";
-
 import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { promises as fs } from "fs";
@@ -62,12 +60,6 @@ export async function POST(req: Request) {
     );
   }
 
-  if (isPlatformAdminUser(user)) {
-    return NextResponse.json(
-      { error: "Forbidden: Platform owner cannot access school resources." },
-      { status: 403, headers: { "Cache-Control": "private, no-store" } }
-    );
-  }
   if (user.role !== "admin" && user.role !== "teacher") {
     return NextResponse.json(
       { error: "You are not allowed to upload files." },

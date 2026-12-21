@@ -227,6 +227,7 @@ export function LogoManager({
             schoolName={schoolName}
             size={112}
             rounded="rounded-[18px]"
+            allowBlobPreview={Boolean(previewUrl)}
           />
           <div className="w-full min-w-0 text-center">
             <div className="truncate text-[13px] font-bold text-ink">

@@ -16,6 +16,8 @@ import {
   examinations,
 } from "@/db/schema";
 import { DEFAULT_SCHOOL as DEFAULT_SCHOOL_INFO } from "@/db/defaults";
+import { todayInTimeZone } from "./date-validation";
+import { isAllowedSchoolLogoUrl } from "./school-logo";
 
 /* ------------------------------ Grading scale ----------------------------- */
 
@@ -63,9 +65,10 @@ export function gradeFor(
   pct: number,
   scale: ScaleRow[],
 ): { grade: string; points10: number; fail: boolean } {
-  const row =
-    scale.find((s) => pct >= s.minPct && pct < s.maxPct + 1 && !s.isFail) ??
-    scale.find((s) => s.isFail);
+  const matches = scale.filter((s) => pct >= s.minPct && pct < s.maxPct + 1);
+  // If legacy data contains overlapping bands, a failing band takes precedence
+  // so a student can never receive a passing grade from a contradictory overlap.
+  const row = matches.find((s) => s.isFail) ?? matches[0] ?? scale.find((s) => s.isFail);
 
   if (!row) return { grade: "F", points10: 0, fail: true };
 
@@ -74,6 +77,99 @@ export function gradeFor(
     points10: row.points10,
     fail: row.isFail,
   };
+}
+
+/**
+ * Validates a complete grading scale: unique grades, valid ranges/points,
+ * exactly one failing band at the bottom starting at 0%, no overlaps or gaps,
+ * and full coverage from 0% through 100%.
+ */
+export function validateGradingScale(
+  rows: ScaleRow[],
+): { ok: true } | { ok: false; error: string } {
+  if (rows.length === 0) {
+    return { ok: false, error: "The grading scale needs at least one grade band." };
+  }
+
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const grade = row.grade.trim();
+    if (!grade) {
+      return { ok: false, error: "Every grade band needs a grade label." };
+    }
+    const key = grade.toUpperCase();
+    if (seen.has(key)) {
+      return { ok: false, error: `Grade ${grade} appears more than once in the scale.` };
+    }
+    seen.add(key);
+
+    if (
+      !Number.isInteger(row.minPct) ||
+      !Number.isInteger(row.maxPct) ||
+      row.minPct < 0 ||
+      row.maxPct > 100 ||
+      row.minPct > row.maxPct
+    ) {
+      return {
+        ok: false,
+        error: `Grade ${grade}: min and max percentages must be whole numbers between 0 and 100 with min ≤ max.`,
+      };
+    }
+    if (!Number.isInteger(row.points10) || row.points10 < 0 || row.points10 > 40) {
+      return {
+        ok: false,
+        error: `Grade ${grade}: grade points must be between 0 and 4.0.`,
+      };
+    }
+    if (row.isFail && row.points10 !== 0) {
+      return {
+        ok: false,
+        error: `Fail grade ${grade} must have 0 grade points.`,
+      };
+    }
+  }
+
+  const sorted = [...rows].sort((a, b) => a.minPct - b.minPct);
+  const failRows = sorted.filter((row) => row.isFail);
+  if (failRows.length !== 1) {
+    return {
+      ok: false,
+      error: "Exactly one grade band must be marked as the failing band.",
+    };
+  }
+
+  for (let i = 1; i < sorted.length; i++) {
+    const current = sorted[i];
+    const previous = sorted[i - 1];
+    if (current.minPct <= previous.maxPct) {
+      return {
+        ok: false,
+        error: `Grade ${previous.grade} (${previous.minPct}–${previous.maxPct}%) overlaps with ${current.grade} (${current.minPct}–${current.maxPct}%). Bands must not overlap.`,
+      };
+    }
+    if (current.minPct !== previous.maxPct + 1) {
+      return {
+        ok: false,
+        error: `There is a gap between ${previous.grade} (${previous.minPct}–${previous.maxPct}%) and ${current.grade} (${current.minPct}–${current.maxPct}%). Bands must cover every percentage without gaps.`,
+      };
+    }
+  }
+
+  if (!sorted[0].isFail) {
+    return {
+      ok: false,
+      error: "The failing grade band must be the lowest band and start at 0%.",
+    };
+  }
+  if (sorted[0].minPct !== 0) {
+    return { ok: false, error: "The grading scale must start at 0%." };
+  }
+
+  if (sorted[sorted.length - 1].maxPct !== 100) {
+    return { ok: false, error: "The grading scale must cover up to 100%." };
+  }
+
+  return { ok: true };
 }
 
 /* ------------------------------ Result engine ----------------------------- */
@@ -137,55 +233,55 @@ export async function computeClassResults(
 ): Promise<StudentResult[]> {
   const gradingScaleRows = scale ?? (await getScale(schoolId));
 
-  const [examRow] = await db
-    .select({ academicYearId: examinations.academicYearId })
-    .from(examinations)
-    .where(and(eq(examinations.id, examId), eq(examinations.schoolId, schoolId)))
-    .limit(1);
-
-  if (!examRow) return [];
-
-  const subRows = await db
-    .select({
-      id: examSubjects.id,
-      subjectId: examSubjects.subjectId,
-      subjectName: subjects.name,
-      fullMarks: examSubjects.fullMarks,
-      practicalFull: examSubjects.practicalMarks,
-      passMarks: examSubjects.passMarks,
-      theory: marks.theory,
-      practical: marks.practical,
-      studentId: marks.studentId,
-    })
-    .from(examSubjects)
-    .innerJoin(subjects, and(eq(subjects.id, examSubjects.subjectId), eq(subjects.schoolId, schoolId)))
-    .leftJoin(marks, and(eq(marks.examSubjectId, examSubjects.id), eq(marks.schoolId, schoolId)))
-    .where(
-      and(
-        eq(examSubjects.examId, examId),
-        eq(examSubjects.classId, classId),
-        eq(examSubjects.schoolId, schoolId),
+  const [examRows, subRows, enrollees] = await Promise.all([
+    db
+      .select({ academicYearId: examinations.academicYearId })
+      .from(examinations)
+      .where(and(eq(examinations.id, examId), eq(examinations.schoolId, schoolId)))
+      .limit(1),
+    db
+      .select({
+        id: examSubjects.id,
+        subjectId: examSubjects.subjectId,
+        subjectName: subjects.name,
+        fullMarks: examSubjects.fullMarks,
+        practicalFull: examSubjects.practicalMarks,
+        passMarks: examSubjects.passMarks,
+        theory: marks.theory,
+        practical: marks.practical,
+        studentId: marks.studentId,
+      })
+      .from(examSubjects)
+      .innerJoin(subjects, and(eq(subjects.id, examSubjects.subjectId), eq(subjects.schoolId, schoolId)))
+      .leftJoin(marks, and(eq(marks.examSubjectId, examSubjects.id), eq(marks.schoolId, schoolId)))
+      .where(
+        and(
+          eq(examSubjects.examId, examId),
+          eq(examSubjects.classId, classId),
+          eq(examSubjects.schoolId, schoolId),
+        ),
       ),
-    );
+    db
+      .select({
+        studentId: enrollments.studentId,
+        rollNo: enrollments.rollNo,
+        name: students.name,
+        admissionNo: students.admissionNo,
+      })
+      .from(enrollments)
+      .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
+      .where(
+        and(
+          eq(enrollments.classId, classId),
+          eq(enrollments.schoolId, schoolId),
+          inArray(enrollments.status, ["active", "promoted"]),
+          sql`${enrollments.academicYearId} = (select academic_year_id from examinations where id = ${examId} and school_id = ${schoolId})`,
+        ),
+      )
+      .orderBy(enrollments.rollNo),
+  ]);
 
-  const enrollees = await db
-    .select({
-      studentId: enrollments.studentId,
-      rollNo: enrollments.rollNo,
-      name: students.name,
-      admissionNo: students.admissionNo,
-    })
-    .from(enrollments)
-    .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
-    .where(
-      and(
-        eq(enrollments.classId, classId),
-        eq(enrollments.academicYearId, examRow.academicYearId),
-        inArray(enrollments.status, ["active", "promoted"]),
-        eq(enrollments.schoolId, schoolId),
-      ),
-    )
-    .orderBy(enrollments.rollNo);
+  if (!examRows[0]) return [];
 
   type SubjectMeta = {
     id: number;
@@ -308,28 +404,58 @@ export async function computeClassResults(
           ? null
           : Math.round((total / meta.fullMarks) * 1000) / 10;
 
-      const theoryGrade = theoryPct == null ? { grade: "—", points10: 0, fail: false } : gradeFor(theoryPct, gradingScaleRows);
+      const failRow = gradingScaleRows.find((row) => row.isFail);
+      const failedGrade = failRow
+        ? { grade: failRow.grade, points10: failRow.points10, fail: true }
+        : { grade: "F", points10: 0, fail: true };
 
-      const practicalGrade = practicalPct == null ? { grade: "—", points10: 0, fail: false } : gradeFor(practicalPct, gradingScaleRows);
+      const rawTheoryGrade =
+        theoryPct == null
+          ? { grade: "—", points10: 0, fail: false }
+          : gradeFor(theoryPct, gradingScaleRows);
 
-      const subjectGrade =
+      const rawPracticalGrade =
+        practicalPct == null
+          ? { grade: "—", points10: 0, fail: false }
+          : gradeFor(practicalPct, gradingScaleRows);
+
+      const rawSubjectGrade =
         pct == null
           ? { grade: "—", points10: 0, fail: false }
           : gradeFor(pct, gradingScaleRows);
 
-      const theoryPass =
+      const theoryMarksPass =
         meta.theoryFull === 0 ||
         (theory != null && theory >= meta.theoryPassMarks);
 
-      const practicalPass =
+      const practicalMarksPass =
         meta.practicalFull === 0 ||
         (practical != null && practical >= meta.practicalPassMarks);
+
+      const theoryPass = theoryMarksPass && !rawTheoryGrade.fail;
+      const practicalPass = practicalMarksPass && !rawPracticalGrade.fail;
 
       const pass =
         total != null &&
         total >= meta.passMarks &&
         theoryPass &&
-        practicalPass;
+        practicalPass &&
+        !rawSubjectGrade.fail;
+
+      // Keep grade/GPA columns consistent with the pass/fail result: a failed
+      // component/subject always displays the failing grade and 0 grade points.
+      const theoryGrade =
+        theory == null || meta.theoryFull === 0 || theoryPass
+          ? rawTheoryGrade
+          : failedGrade;
+
+      const practicalGrade =
+        practical == null || meta.practicalFull === 0 || practicalPass
+          ? rawPracticalGrade
+          : failedGrade;
+
+      const subjectGrade =
+        pct == null ? rawSubjectGrade : pass ? rawSubjectGrade : failedGrade;
 
       return {
         subjectId: meta.subjectId,
@@ -422,15 +548,31 @@ export async function computeClassResults(
 
 /* ------------------------------ Attendance % ------------------------------ */
 
+export async function getStudentAdmissionDate(
+  studentId: number,
+  schoolId: number,
+): Promise<string | null> {
+  const [row] = await db
+    .select({ admissionDate: sql<string | null>`min(${enrollments.admissionDate})` })
+    .from(enrollments)
+    .where(and(eq(enrollments.studentId, studentId), eq(enrollments.schoolId, schoolId)))
+    .limit(1);
+  return row?.admissionDate ?? null;
+}
+
 export async function attendancePct(
   studentId: number,
   from: Date | undefined,
   to: Date | undefined,
   schoolId: number,
 ) {
+  // One consistent rule everywhere: attendance after today or before the
+  // student's earliest admission date is never counted, even if legacy rows exist.
   const conds = [
     eq(attendance.studentId, studentId),
     eq(attendance.schoolId, schoolId),
+    sql`${attendance.attDate} <= ${todayStr()}`,
+    sql`${attendance.attDate} >= coalesce((select min(e.admission_date) from enrollments e where e.student_id = ${studentId} and e.school_id = ${schoolId} and e.admission_date is not null), date '0001-01-01')`,
   ];
 
   if (from) {
@@ -505,7 +647,7 @@ export function dateStr(d: Date): string {
 }
 
 export function todayStr(): string {
-  return dateStr(new Date());
+  return todayInTimeZone();
 }
 
 export function addDays(d: Date, n: number): string {
@@ -576,6 +718,8 @@ export async function getSchool(schoolId: number): Promise<SchoolInfo> {
   const minAttendanceRaw = map["min_attendance"]?.trim();
   const minAttendance = minAttendanceRaw ? Number(minAttendanceRaw) : Number.NaN;
 
+  const rawLogoUrl = map["school_logo"] || row?.logoUrl || null;
+
   return {
     name: map["school_name"] || row?.name || fallback.name || "School",
     nameNp: map["school_name_np"] || row?.nameNp || fallback.nameNp,
@@ -583,7 +727,7 @@ export async function getSchool(schoolId: number): Promise<SchoolInfo> {
     contact: map["school_contact"] || row?.phone || fallback.contact,
     email: map["school_email"] || row?.contactEmail || fallback.email,
     website: map["school_website"] || fallback.website,
-    logoUrl: map["school_logo"] || row?.logoUrl || null,
+    logoUrl: isAllowedSchoolLogoUrl(rawLogoUrl, schoolId) ? rawLogoUrl : null,
     principalName: map["principal_name"] || row?.principalName || "Head Teacher",
     minAttendance:
       Number.isFinite(minAttendance) && minAttendance >= 0 && minAttendance <= 100

@@ -1,4 +1,4 @@
-﻿import { eq, and, sql, desc, isNull } from "drizzle-orm";
+import { eq, and, sql, desc, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import {
   students,
@@ -186,17 +186,18 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     );} else if (r === "attendance") {
     title = "Attendance by class (last 30 days)";
     const from = addDays(new Date(), -29);
-    const rows: { cls: string; pct: number; marked: number }[] = [];
-    for (const c of allClasses) {
-      const ag = await db
-        .select({ s: attendance.status, c: sql<number>`count(*)::int` })
-        .from(attendance)
-        .where(and(eq(attendance.schoolId, schoolId), sql`${attendance.attDate} >= ${from}`, sql`${attendance.attDate} <= ${todayStr()}`, sql`${attendance.studentId} in (select student_id from enrollments where class_id = ${c.id} and school_id = ${schoolId} and status = 'active' and student_id in (select id from students where school_id = ${schoolId} and deleted_at is null))`))
-        .groupBy(attendance.status);
-      let t = 0, p = 0;
-      for (const a of ag) { t += a.c; if (a.s === "P" || a.s === "L") p += a.c; }
-      rows.push({ cls: c.name, pct: t ? Math.round((p / t) * 1000) / 10 : 0, marked: t });
-    }
+    const rows = await Promise.all(
+      allClasses.map(async (c) => {
+        const ag = await db
+          .select({ s: attendance.status, c: sql<number>`count(*)::int` })
+          .from(attendance)
+          .where(and(eq(attendance.schoolId, schoolId), sql`${attendance.attDate} >= ${from}`, sql`${attendance.attDate} <= ${todayStr()}`, sql`${attendance.studentId} in (select student_id from enrollments where class_id = ${c.id} and school_id = ${schoolId} and status = 'active' and student_id in (select id from students where school_id = ${schoolId} and deleted_at is null))`))
+          .groupBy(attendance.status);
+        let t = 0, p = 0;
+        for (const a of ag) { t += a.c; if (a.s === "P" || a.s === "L") p += a.c; }
+        return { cls: c.name, pct: t ? Math.round((p / t) * 1000) / 10 : 0, marked: t };
+      }),
+    );
     body = (
       <table className="tbl">
         <thead><tr><th>Class</th><th>Records</th><th>Average attendance</th><th>Status</th></tr></thead>
@@ -223,11 +224,14 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       body = <Empty icon="file" title="No published examination yet" sub="Publish an examination to generate result reports." />;
     } else if (r === "results") {
       title = `Results — ${exam.name}`;
+      const classResults = await Promise.all(
+        allClasses.map((c) => computeClassResults(exam.id, c.id, scale, schoolId)),
+      );
       const rows: { cls: string; total: number; done: number; pass: number; avgPct: number; avgGpa: number }[] = [];
-      for (const c of allClasses) {
-        const res = await computeClassResults(exam.id, c.id, scale, schoolId);
+      allClasses.forEach((c, index) => {
+        const res = classResults[index];
         const done = res.filter((x) => x.totalObtained != null);
-        if (done.length === 0) continue;
+        if (done.length === 0) return;
         rows.push({
           cls: c.name,
           total: res.length,
@@ -236,7 +240,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           avgPct: Math.round((done.reduce((a, x) => a + (x.pct ?? 0), 0) / done.length) * 10) / 10,
           avgGpa: Math.round((done.reduce((a, x) => a + (x.gpa ?? 0), 0) / done.length) * 10) / 10,
         });
-      }
+      });
       body = (
         <table className="tbl">
           <thead><tr><th>Class</th><th>Enrolled</th><th>Marks entered</th><th>Passed</th><th>Pass rate</th><th>Avg %</th><th>Avg GPA</th></tr></thead>
@@ -257,10 +261,13 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       );
     } else if (r === "subject") {
       title = `Subject-wise results — ${exam.name}`;
+      const classResults = await Promise.all(
+        allClasses.map((c) => computeClassResults(exam.id, c.id, scale, schoolId)),
+      );
       const rows: { cls: string; subject: string; avg: number; pass: number; total: number }[] = [];
-      for (const c of allClasses) {
-        const res = await computeClassResults(exam.id, c.id, scale, schoolId);
-        if (res.length === 0) continue;
+      allClasses.forEach((c, index) => {
+        const res = classResults[index];
+        if (res.length === 0) return;
         const done = res.filter((x) => x.totalObtained != null);
         for (const subj of new Set(res.flatMap((x) => x.rows.map((y) => y.subjectName)))) {
           const cell = done.map((x) => x.rows.find((y) => y.subjectName === subj)).filter(Boolean) as any[];
@@ -273,7 +280,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
             total: cell.length,
           });
         }
-      }
+      });
       rows.sort((a, b) => a.cls.localeCompare(b.cls) || a.subject.localeCompare(b.subject));
       body = (
         <table className="tbl">
@@ -293,10 +300,12 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       );
     } else {
       title = `Grade distribution — ${exam.name}`;
+      const classResults = await Promise.all(
+        allClasses.map((c) => computeClassResults(exam.id, c.id, scale, schoolId)),
+      );
       const counts: Record<string, number> = {};
       let total = 0;
-      for (const c of allClasses) {
-        const res = await computeClassResults(exam.id, c.id, scale, schoolId);
+      for (const res of classResults) {
         for (const x of res) {
           if (x.totalObtained == null || x.pct == null) continue;
           const g = gradeFor(x.pct, scale).grade;
@@ -355,9 +364,9 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     const years = await db
       .select({
         y: academicYears,
-        students: sql<number>`(select count(*) from enrollments where enrollments.academic_year_id = ${academicYears.id} and enrollments.school_id = ${schoolId})::int`,
-        exams: sql<number>`(select count(*) from examinations where examinations.academic_year_id = ${academicYears.id} and examinations.school_id = ${schoolId})::int`,
-        notes: sql<number>`(select count(*) from notes where notes.academic_year_id = ${academicYears.id} and notes.school_id = ${schoolId})::int`,
+        students: sql<number>`(select count(*) from enrollments e join students s on s.id = e.student_id and s.school_id = e.school_id and s.deleted_at is null where e.academic_year_id = academic_years.id and e.school_id = ${schoolId})::int`,
+        exams: sql<number>`(select count(*) from examinations where examinations.academic_year_id = academic_years.id and examinations.school_id = ${schoolId})::int`,
+        notes: sql<number>`(select count(*) from notes where notes.academic_year_id = academic_years.id and notes.school_id = ${schoolId})::int`,
       })
       .from(academicYears)
       .where(eq(academicYears.schoolId, schoolId))

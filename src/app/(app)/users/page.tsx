@@ -459,13 +459,13 @@ export default async function UsersPage() {
                 <input name="password" type="password" minLength={8} required className="inp" autoComplete="new-password" />
               </Field>
               <Field label="Linked children *">
-                <select name="studentIds" multiple required size={Math.min(6, Math.max(3, availableStudents.length))} className="inp">
-                  {availableStudents.map((s) => (
+                <select name="studentIds" multiple required size={Math.min(6, Math.max(3, allStudents.length))} className="inp">
+                  {allStudents.map((s) => (
                     <option key={s.id} value={s.id}>{s.name} — {s.admissionNo}</option>
                   ))}
                 </select>
               </Field>
-              <p className="text-xs text-muted">Hold Ctrl/Cmd to select more than one child.</p>
+              <p className="text-xs text-muted">Hold Ctrl/Cmd to select more than one child. Students may also have their own student login.</p>
               <div className="flex justify-end gap-2">
                 <ModalCancel />
                 <button className="btn-primary" type="submit">

@@ -28,18 +28,20 @@ export async function login(formData: FormData) {
   if (!email || !password || password.length > 256) fail("Enter your email and password.");
 
   const ip = await getClientIp();
-  const ipLimit = await consumeRateLimit(`login:ip:${ip}`, 30, 15 * 60_000);
+  const [ipLimit, emailLimit, rows] = await Promise.all([
+    consumeRateLimit(`login:ip:${ip}`, 30, 15 * 60_000),
+    consumeRateLimit(`login:email:${email}`, 10, 15 * 60_000),
+    db.select().from(users).where(eq(users.email, email)).limit(1),
+  ]);
   if (!ipLimit.allowed) {
     await logAudit(null, "Login rate limited", "auth", undefined, `ip=${ip}`);
     fail("Too many sign-in attempts. Please wait a few minutes and try again.");
   }
-  const emailLimit = await consumeRateLimit(`login:email:${email}`, 10, 15 * 60_000);
   if (!emailLimit.allowed) {
     await logAudit(null, "Login rate limited", "auth", undefined, `ip=${ip}`);
     fail("Too many sign-in attempts. Please wait a few minutes and try again.");
   }
 
-  const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
   const user = rows[0];
   // Always run the hash check so response time doesn't reveal which emails exist.
   const passwordOk = verifyPassword(password, user?.passwordHash ?? DUMMY_HASH);
@@ -58,29 +60,33 @@ export async function login(formData: FormData) {
   // suspended or pending, otherwise a bad school status can lock out the only
   // account able to reactivate it.
   if (!isPlatformOwner) {
-    const [school] = await db
-      .select({ status: schools.status, approvalStatus: schools.approvalStatus })
-      .from(schools)
-      .where(eq(schools.id, user.schoolId))
-      .limit(1);
+    const [[school], activeStudentRows] = await Promise.all([
+      db
+        .select({ status: schools.status, approvalStatus: schools.approvalStatus })
+        .from(schools)
+        .where(eq(schools.id, user.schoolId))
+        .limit(1),
+      user.studentId
+        ? db
+            .select({ id: students.id })
+            .from(students)
+            .where(and(eq(students.id, user.studentId), isNull(students.deletedAt)))
+            .limit(1)
+        : Promise.resolve([]),
+    ]);
     if (school?.status !== "active" || school.approvalStatus !== "approved") {
       fail("Your school's account is not active. Please contact the platform administrator.");
     }
-    if (user.studentId) {
-      const [activeStudent] = await db
-        .select({ id: students.id })
-        .from(students)
-        .where(and(eq(students.id, user.studentId), isNull(students.deletedAt)))
-        .limit(1);
-      if (!activeStudent) {
-        fail("Invalid email or password. Please try again.");
-      }
+    if (user.studentId && activeStudentRows.length === 0) {
+      fail("Invalid email or password. Please try again.");
     }
   }
-  await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, user.id));
-  await createSession(user.id);
-  await resetRateLimit(`login:email:${email}`).catch(() => undefined);
-  await logAudit(user.id, "Login", "user", user.id, `${user.name} signed in`);
+  await Promise.all([
+    db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, user.id)),
+    createSession(user.id),
+    resetRateLimit(`login:email:${email}`).catch(() => undefined),
+    logAudit(user.id, "Login", "user", user.id, `${user.name} signed in`, user.schoolId),
+  ]);
 
   const requestedNext = String(formData.get("next") ?? "");
   const safeNext = safeNextPath(requestedNext);

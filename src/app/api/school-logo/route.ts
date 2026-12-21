@@ -4,7 +4,6 @@ import path from "path";
 import { db } from "@/db";
 import { schools, settings as settingsTable } from "@/db/schema";
 import { getSessionUser, logAudit } from "@/lib/auth";
-import { isPlatformAdminUser } from "@/lib/platform-identity";
 import { isSameOriginRequest } from "@/lib/request-security";
 import { consumeRateLimit } from "@/lib/rate-limit";
 import { settingKey } from "@/lib/grading";
@@ -36,14 +35,6 @@ async function authorizeSchoolAdmin(): Promise<
   const user = await getSessionUser();
   if (!user) {
     return { response: jsonError("Unauthorized", 401) };
-  }
-  if (isPlatformAdminUser(user)) {
-    return {
-      response: jsonError(
-        "Forbidden: Platform owner cannot manage school branding from here.",
-        403,
-      ),
-    };
   }
   if (user.role !== "admin") {
     await logAudit(

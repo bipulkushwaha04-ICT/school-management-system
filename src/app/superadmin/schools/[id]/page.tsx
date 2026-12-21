@@ -24,7 +24,7 @@ export default async function SchoolDetailPage({
     db.execute(sql`
       select
         (select count(*) from users where school_id = ${schoolId})::int as users,
-        (select count(*) from students where school_id = ${schoolId})::int as students,
+        (select count(*) from students where school_id = ${schoolId} and deleted_at is null)::int as students,
         (select count(*) from teachers where school_id = ${schoolId})::int as teachers
     `),
     db.select({ id: users.id, name: users.name, email: users.email, role: users.role, lastLoginAt: users.lastLoginAt })

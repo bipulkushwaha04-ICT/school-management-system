@@ -389,7 +389,10 @@ export const auditLogs = pgTable(
     details: text("details"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("idx_audit_created").on(t.schoolId, t.createdAt)],
+  (t) => [
+    index("idx_audit_created").on(t.schoolId, t.createdAt),
+    index("idx_audit_created_global").on(t.createdAt),
+  ],
 );
 
 /* ---------------------------- Fee Management ----------------------------- */
@@ -444,6 +447,9 @@ export const feeInvoices = pgTable(
     status: varchar("status", { length: 15 }).notNull().default("issued"),
     notes: text("notes"),
     createdById: integer("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    voidedAt: timestamp("voided_at", { withTimezone: true }),
+    voidedById: integer("voided_by_id").references(() => users.id, { onDelete: "set null" }),
+    voidReason: text("void_reason"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -451,6 +457,7 @@ export const feeInvoices = pgTable(
     index("idx_fee_invoice_student").on(t.schoolId, t.studentId),
     index("idx_fee_invoice_year").on(t.schoolId, t.academicYearId),
     index("idx_fee_invoice_due").on(t.schoolId, t.dueDate),
+    index("idx_fee_invoice_status").on(t.schoolId, t.status),
   ],
 );
 
@@ -547,10 +554,15 @@ export const feePayments = pgTable(
     notes: text("notes"),
     receivedById: integer("received_by_id").references(() => users.id, { onDelete: "set null" }),
     paidAt: timestamp("paid_at", { withTimezone: true }).notNull().defaultNow(),
+    status: varchar("status", { length: 15 }).notNull().default("completed"),
+    reversedAt: timestamp("reversed_at", { withTimezone: true }),
+    reversedById: integer("reversed_by_id").references(() => users.id, { onDelete: "set null" }),
+    reversalReason: text("reversal_reason"),
   },
   (t) => [
     uniqueIndex("uq_fee_receipt_no").on(t.schoolId, t.receiptNo),
     index("idx_fee_payment_invoice").on(t.schoolId, t.invoiceId),
     index("idx_fee_payment_date").on(t.schoolId, t.paidAt),
+    index("idx_fee_payment_status").on(t.schoolId, t.invoiceId, t.status),
   ],
 );

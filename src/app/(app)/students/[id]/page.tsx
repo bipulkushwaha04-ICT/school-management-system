@@ -2,11 +2,11 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { eq, and, desc, sql, isNull, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { students, enrollments, classes, sections, academicYears, attendance, examinations, examSubjects, notes, parentChildren, subjects, feeInvoices, feePayments } from "@/db/schema";
+import { students, enrollments, classes, sections, academicYears, attendance, examinations, examSubjects, notes, parentChildren, subjects, classSubjects, feeInvoices, feePayments } from "@/db/schema";
 import { requireUser, requireRole, logAudit } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
-import { attendancePct, computeClassResults, fmtDate, getScale } from "@/lib/grading";
+import { attendancePct, computeClassResults, fmtDate, getScale, todayStr } from "@/lib/grading";
 import { PageHead, Badge, Donut, Icon, Empty, FormModal, ModalCancel, ConfirmButton } from "@/components/ui";
 import { StudentForm, deleteStudent } from "../page";
 
@@ -24,7 +24,26 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
     const link = await db.select().from(parentChildren).where(and(eq(parentChildren.userId, user.id), eq(parentChildren.studentId, studentId), eq(parentChildren.schoolId, schoolId))).limit(1);
     if (link.length === 0) redirect("/dashboard");
   }
+  if (user.role === "teacher") {
+    if (!user.teacherId) notFound();
+    const [authorized] = await db
+      .select({ id: classSubjects.id })
+      .from(classSubjects)
+      .innerJoin(enrollments, and(eq(enrollments.classId, classSubjects.classId), eq(enrollments.schoolId, schoolId)))
+      .where(
+        and(
+          eq(classSubjects.teacherId, user.teacherId),
+          eq(classSubjects.schoolId, schoolId),
+          eq(enrollments.studentId, studentId),
+          eq(enrollments.status, "active"),
+          eq(enrollments.schoolId, schoolId),
+        ),
+      )
+      .limit(1);
+    if (!authorized) notFound();
+  }
   const canEdit = user.role === "admin";
+  const canViewFees = user.role === "admin" || user.role === "student" || user.role === "parent";
 
   const [studentRow] = await db.select().from(students).where(and(eq(students.id, studentId), isNull(students.deletedAt), eq(students.schoolId, schoolId))).limit(1);
   if (!studentRow) notFound();
@@ -70,7 +89,19 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
       )
       .orderBy(desc(notes.createdAt))
       .limit(5),
-    db.select().from(attendance).where(and(eq(attendance.studentId, studentId), eq(attendance.schoolId, schoolId))).orderBy(desc(attendance.attDate)).limit(14),
+    db
+      .select()
+      .from(attendance)
+      .where(
+        and(
+          eq(attendance.studentId, studentId),
+          eq(attendance.schoolId, schoolId),
+          sql`${attendance.attDate} <= ${todayStr()}`,
+          sql`${attendance.attDate} >= coalesce((select min(e.admission_date) from enrollments e where e.student_id = ${studentId} and e.school_id = ${schoolId} and e.admission_date is not null), date '0001-01-01')`,
+        ),
+      )
+      .orderBy(desc(attendance.attDate))
+      .limit(14),
   ]);
 
   const active = enrollmentsAll.find((e) => e.status === "active");
@@ -88,13 +119,15 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
         .where(and(eq(examinations.status, "published"), sql`${examinations.id} in (select exam_id from exam_subjects where class_id = ${activeClassId} and school_id = ${schoolId})`, eq(examinations.schoolId, schoolId)))
         .orderBy(desc(examinations.endDate))
         .limit(6);
-      for (const e of exams) {
-        const res = await computeClassResults(e.id, activeClassId, scale, schoolId);
-        const mine = res.find((r) => r.studentId === studentId);
+      const examResults = await Promise.all(
+        exams.map((e) => computeClassResults(e.id, activeClassId, scale, schoolId)),
+      );
+      exams.forEach((e, index) => {
+        const mine = examResults[index].find((r) => r.studentId === studentId);
         if (mine) {
           resultRows.push({ examName: e.name, endDate: e.endDate!, examId: e.id, gpa: mine.gpaDisplay, pct: mine.pct, status: mine.result });
         }
-      }
+      });
     }
   }
 
@@ -105,43 +138,53 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
   const dobAge: number | null =
     rawDobAge == null ? null : Number(rawDobAge);
 
-  // Student fee summary and payment history
-  const feeInvoiceRows = await db
-    .select()
-    .from(feeInvoices)
-    .where(and(eq(feeInvoices.studentId, studentId), eq(feeInvoices.schoolId, schoolId)))
-    .orderBy(desc(feeInvoices.createdAt));
+  // Student fee summary and payment history (not exposed to teachers)
+  let feeInvoiceRows: (typeof feeInvoices.$inferSelect)[] = [];
+  let feePaymentRows: (typeof feePayments.$inferSelect)[] = [];
 
-  const feeInvoiceIds = feeInvoiceRows.map((invoice) => invoice.id);
+  if (canViewFees) {
+    feeInvoiceRows = await db
+      .select()
+      .from(feeInvoices)
+      .where(and(eq(feeInvoices.studentId, studentId), eq(feeInvoices.schoolId, schoolId)))
+      .orderBy(desc(feeInvoices.createdAt));
 
-  const feePaymentRows = feeInvoiceIds.length
-    ? await db
-        .select()
-        .from(feePayments)
-        .where(and(inArray(feePayments.invoiceId, feeInvoiceIds), eq(feePayments.schoolId, schoolId)))
-        .orderBy(desc(feePayments.paidAt))
-    : [];
+    const feeInvoiceIds = feeInvoiceRows.map((invoice) => invoice.id);
 
+    feePaymentRows = feeInvoiceIds.length
+      ? await db
+          .select()
+          .from(feePayments)
+          .where(and(inArray(feePayments.invoiceId, feeInvoiceIds), eq(feePayments.schoolId, schoolId)))
+          .orderBy(desc(feePayments.paidAt))
+      : [];
+  }
+
+  const activeFeeInvoices = feeInvoiceRows.filter((invoice) => invoice.status !== "void");
+  const activeFeeInvoiceIds = new Set(activeFeeInvoices.map((invoice) => invoice.id));
+  const completedPayments = feePaymentRows.filter(
+    (payment) => payment.status === "completed" && activeFeeInvoiceIds.has(payment.invoiceId),
+  );
   const paidByInvoice = new Map<number, number>();
 
-  for (const payment of feePaymentRows) {
+  for (const payment of completedPayments) {
     paidByInvoice.set(
       payment.invoiceId,
       (paidByInvoice.get(payment.invoiceId) ?? 0) + payment.amountPaisa,
     );
   }
 
-  const totalBilledPaisa = feeInvoiceRows.reduce(
+  const totalBilledPaisa = activeFeeInvoices.reduce(
     (sum, invoice) => sum + invoice.totalPaisa,
     0,
   );
 
-  const totalPaidPaisa = feePaymentRows.reduce(
+  const totalPaidPaisa = completedPayments.reduce(
     (sum, payment) => sum + payment.amountPaisa,
     0,
   );
 
-  const totalDuePaisa = feeInvoiceRows.reduce(
+  const totalDuePaisa = activeFeeInvoices.reduce(
     (sum, invoice) =>
       sum + Math.max(0, invoice.totalPaisa - (paidByInvoice.get(invoice.id) ?? 0)),
     0,
@@ -339,6 +382,7 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
           </table>
         )}
       </div>
+      {canViewFees && (
       <div className="card overflow-hidden mt-4">
         <div className="p-4 border-b">
           <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -390,10 +434,15 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
                 <tbody>
                   {feeInvoiceRows.map((invoice) => {
                     const paid = paidByInvoice.get(invoice.id) ?? 0;
-                    const due = Math.max(0, invoice.totalPaisa - paid);
+                    const due = invoice.status === "void" ? 0 : Math.max(0, invoice.totalPaisa - paid);
                     return (
                       <tr key={invoice.id}>
-                        <td>{invoice.invoiceNo}</td>
+                        <td>
+                          {invoice.invoiceNo}
+                          {invoice.status === "void" && (
+                            <Badge tone="red">Void</Badge>
+                          )}
+                        </td>
                         <td>{fmtDate(invoice.issueDate)}</td>
                         <td>{fmtDate(invoice.dueDate)}</td>
                         <td>{formatFeeAmount(invoice.totalPaisa)}</td>
@@ -432,7 +481,12 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
                 <tbody>
                   {feePaymentRows.map((payment) => (
                     <tr key={payment.id}>
-                      <td>{payment.receiptNo}</td>
+                      <td>
+                        {payment.receiptNo}
+                        {payment.status === "reversed" && (
+                          <Badge tone="red">Reversed</Badge>
+                        )}
+                      </td>
                       <td>{fmtDate(payment.paidAt)}</td>
                       <td>{payment.paymentMethod}</td>
                       <td>{formatFeeAmount(payment.amountPaisa)}</td>
@@ -449,6 +503,7 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
           )}
         </div>
       </div>
+      )}
     </>
   );
 }

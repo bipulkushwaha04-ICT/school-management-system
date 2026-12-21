@@ -92,8 +92,11 @@ export default async function ReceiptPrintPage({
     ? await db.select().from(classes).where(and(eq(classes.id, enrollment[0].classId), eq(classes.schoolId, schoolId))).limit(1)
     : [];
 
-  const totalPaid = allPayments.reduce((sum, row) => sum + row.amountPaisa, 0);
-  const balance = Math.max(0, invoice.totalPaisa - totalPaid);
+  const totalPaid = allPayments
+    .filter((row) => row.status === "completed")
+    .reduce((sum, row) => sum + row.amountPaisa, 0);
+  const balance = invoice.status === "void" ? 0 : Math.max(0, invoice.totalPaisa - totalPaid);
+  const reversed = payment.status === "reversed";
 
   return (
     <main className="mx-auto max-w-3xl p-4 sm:p-8">
@@ -133,6 +136,13 @@ export default async function ReceiptPrintPage({
           <p className="text-sm text-gray-600">Official Fee Payment Acknowledgement</p>
         </div>
 
+        {reversed && (
+          <div className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-center text-sm font-semibold text-red-800">
+            THIS PAYMENT RECEIPT HAS BEEN REVERSED AND IS NOT VALID AS PROOF OF PAYMENT.
+            {payment.reversalReason ? ` Reason: ${payment.reversalReason}` : ""}
+          </div>
+        )}
+
         <div className="rounded-lg border border-gray-300 p-5">
           <div className="flex justify-between gap-4 border-b pb-4">
             <div>
@@ -158,13 +168,13 @@ export default async function ReceiptPrintPage({
           </div>
 
           <div className="border-y py-6 text-center">
-            <p className="text-sm text-gray-500">Amount Received</p>
-            <p className="text-3xl font-bold text-green-700">{money(payment.amountPaisa)}</p>
+            <p className="text-sm text-gray-500">{reversed ? "Amount Reversed" : "Amount Received"}</p>
+            <p className={`text-3xl font-bold ${reversed ? "text-red-700 line-through" : "text-green-700"}`}>{money(payment.amountPaisa)}</p>
           </div>
 
           <div className="mt-5 space-y-2 text-sm">
             <p className="flex justify-between"><span>Invoice Total</span><strong>{money(invoice.totalPaisa)}</strong></p>
-            <p className="flex justify-between"><span>Total Paid (including this receipt)</span><strong>{money(totalPaid)}</strong></p>
+            <p className="flex justify-between"><span>Total Paid (completed payments)</span><strong>{money(totalPaid)}</strong></p>
             <p className="flex justify-between border-t pt-2 text-base"><span>Remaining Balance</span><strong>{money(balance)}</strong></p>
           </div>
 

@@ -1,4 +1,4 @@
-﻿import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+﻿import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   academicYears,
@@ -14,12 +14,14 @@ import {
 } from "@/db/schema";
 import { requireUser, requireRole, logAudit } from "@/lib/auth";
 import { flashTo } from "@/actions/auth";
-import { PageHead, Badge, Field, Empty } from "@/components/ui";
+import { PageHead, Badge, Field, Empty, FormModal, ModalCancel, ConfirmButton } from "@/components/ui";
 import { redirect } from "next/navigation";
 import { feePaymentPool } from "@/lib/fee-payment-pool";
 import { randomUUID } from "node:crypto";
 import { todayStr } from "@/lib/grading";
 import { currentSchoolId } from "@/lib/tenant";
+import { MAX_FEE_PAISA, parseNprToPaisa } from "@/lib/money";
+import { isValidDateString } from "@/lib/date-validation";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +32,20 @@ function money(paisa: number) {
   })}`;
 }
 
+function invoiceTone(status: string) {
+  if (status === "void") return "red";
+  if (status === "paid") return "green";
+  if (status === "partial") return "amber";
+  return "gray";
+}
+
+function invoiceLabel(status: string) {
+  if (status === "void") return "Void";
+  if (status === "paid") return "Paid";
+  if (status === "partial") return "Partial";
+  return "Issued";
+}
+
 export async function addFeeCategory(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
@@ -38,6 +54,7 @@ export async function addFeeCategory(formData: FormData) {
   const description = String(formData.get("description") ?? "").trim();
 
   if (!name) await flashTo("/fees", "Enter a fee category name.", true);
+  if (name.length > 80) await flashTo("/fees", "Fee category name must be 80 characters or fewer.", true);
 
   const existing = await db.select().from(feeCategories)
     .where(and(eq(feeCategories.name, name), eq(feeCategories.schoolId, schoolId))).limit(1);
@@ -62,27 +79,33 @@ export async function addFeeStructure(formData: FormData) {
   const categoryId = Number(formData.get("categoryId"));
   const classId = Number(formData.get("classId"));
   const academicYearId = Number(formData.get("academicYearId"));
-  const amount = Number(formData.get("amount"));
+  const parsedAmount = parseNprToPaisa(formData.get("amount"));
   const frequency = String(formData.get("frequency") || "one_time");
   const allowedFrequencies = ["one_time", "monthly", "term", "yearly"];
 
   if (!allowedFrequencies.includes(frequency)) {
     await flashTo("/fees", "Invalid fee frequency.", true);
+    return;
   }
 
   if (
     !Number.isInteger(categoryId) || categoryId <= 0 ||
     !Number.isInteger(classId) || classId <= 0 ||
-    !Number.isInteger(academicYearId) || academicYearId <= 0 ||
-    !Number.isFinite(amount) || amount <= 0
+    !Number.isInteger(academicYearId) || academicYearId <= 0
   ) {
     await flashTo("/fees", "Enter valid fee structure details.", true);
+    return;
   }
 
-  const amountPaisa = Math.round(amount * 100);
+  if (!parsedAmount.ok) {
+    await flashTo("/fees", parsedAmount.error, true);
+    return;
+  }
 
-  if (!Number.isSafeInteger(amountPaisa) || amountPaisa <= 0) {
+  const amountPaisa = parsedAmount.paisa;
+  if (amountPaisa > MAX_FEE_PAISA) {
     await flashTo("/fees", "The fee amount is too large.", true);
+    return;
   }
 
   const [category] = await db.select().from(feeCategories)
@@ -94,6 +117,7 @@ export async function addFeeStructure(formData: FormData) {
 
   if (!category || !schoolClass || !year) {
     await flashTo("/fees", "Invalid category, class, or academic year.", true);
+    return;
   }
 
   const [existingStructure] = await db
@@ -111,6 +135,7 @@ export async function addFeeStructure(formData: FormData) {
     .limit(1);
   if (existingStructure) {
     await flashTo("/fees", "A fee structure already exists for this category, class, academic year and frequency.", true);
+    return;
   }
 
   await db.insert(feeStructures).values({
@@ -122,8 +147,97 @@ export async function addFeeStructure(formData: FormData) {
     frequency,
   });
 
-  await logAudit(user.id, "Created fee structure", "fee_structure", undefined, `${category.name}: ${amount}`);
+  await logAudit(user.id, "Created fee structure", "fee_structure", undefined, `${category.name}: ${money(amountPaisa)}`);
   await flashTo("/fees", "Fee structure created.");
+}
+
+export async function setFeeStructureActive(formData: FormData) {
+  "use server";
+  const user = await requireRole("admin");
+  const schoolId = await currentSchoolId();
+  const id = Number(formData.get("id"));
+  const active = String(formData.get("active")) === "true";
+
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    await flashTo("/fees", "Invalid fee structure.", true);
+    return;
+  }
+
+  const [structure] = await db
+    .select({ id: feeStructures.id })
+    .from(feeStructures)
+    .where(and(eq(feeStructures.id, id), eq(feeStructures.schoolId, schoolId)))
+    .limit(1);
+  if (!structure) {
+    await flashTo("/fees", "Fee structure not found.", true);
+    return;
+  }
+
+  await db
+    .update(feeStructures)
+    .set({ isActive: active })
+    .where(and(eq(feeStructures.id, id), eq(feeStructures.schoolId, schoolId)));
+
+  await logAudit(
+    user.id,
+    active ? "Restored fee structure" : "Archived fee structure",
+    "fee_structure",
+    id,
+    active ? "Re-activated for new invoices" : "Archived from new invoices",
+  );
+  await flashTo("/fees", active ? "Fee structure restored." : "Fee structure archived. Existing invoices are unchanged.");
+}
+
+export async function setFeeCategoryActive(formData: FormData) {
+  "use server";
+  const user = await requireRole("admin");
+  const schoolId = await currentSchoolId();
+  const id = Number(formData.get("id"));
+  const active = String(formData.get("active")) === "true";
+
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    await flashTo("/fees", "Invalid fee category.", true);
+    return;
+  }
+
+  const [category] = await db
+    .select({ id: feeCategories.id, name: feeCategories.name })
+    .from(feeCategories)
+    .where(and(eq(feeCategories.id, id), eq(feeCategories.schoolId, schoolId)))
+    .limit(1);
+  if (!category) {
+    await flashTo("/fees", "Fee category not found.", true);
+    return;
+  }
+
+  await db
+    .update(feeCategories)
+    .set({ isActive: active })
+    .where(and(eq(feeCategories.id, id), eq(feeCategories.schoolId, schoolId)));
+
+  // Archiving a category also archives its active structures so no new invoices
+  // can be issued from it. Restoring the category leaves structures archived
+  // until the administrator explicitly restores each one.
+  if (!active) {
+    await db
+      .update(feeStructures)
+      .set({ isActive: false })
+      .where(and(eq(feeStructures.categoryId, id), eq(feeStructures.schoolId, schoolId)));
+  }
+
+  await logAudit(
+    user.id,
+    active ? "Restored fee category" : "Archived fee category",
+    "fee_category",
+    id,
+    category.name,
+  );
+  await flashTo(
+    "/fees",
+    active
+      ? "Fee category restored. Restore its fee structures before creating invoices."
+      : "Fee category archived with its fee structures. Historical invoices are preserved.",
+  );
 }
 
 export async function createFeeInvoice(formData: FormData) {
@@ -138,10 +252,10 @@ export async function createFeeInvoice(formData: FormData) {
   if (
     !Number.isInteger(studentId) || studentId <= 0 ||
     !Number.isInteger(structureId) || structureId <= 0 ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(dueDate) ||
-    Number.isNaN(new Date(`${dueDate}T00:00:00`).getTime())
+    !isValidDateString(dueDate)
   ) {
     await flashTo("/fees", "Enter valid invoice details.", true);
+    return;
   }
 
   const [student] = await db.select().from(students)
@@ -151,6 +265,11 @@ export async function createFeeInvoice(formData: FormData) {
 
   if (!student || !structure) {
     await flashTo("/fees", "Student or fee structure not found.", true);
+    return;
+  }
+  if (structure.amountPaisa <= 0 || structure.amountPaisa > MAX_FEE_PAISA) {
+    await flashTo("/fees", "The selected fee structure has an invalid amount. Archive it and create a valid structure.", true);
+    return;
   }
 
   const [enrollment] = await db.select().from(enrollments)
@@ -164,11 +283,13 @@ export async function createFeeInvoice(formData: FormData) {
 
   if (!enrollment) {
     await flashTo("/fees", "The student is not actively enrolled in the selected class and academic year.", true);
+    return;
   }
 
   const today = todayStr();
   if (dueDate < today) {
     await flashTo("/fees", "The due date cannot be in the past.", true);
+    return;
   }
 
   const invoiceNo = `INV-${Date.now()}-${randomUUID().slice(0, 8).toUpperCase()}`;
@@ -246,22 +367,23 @@ export async function collectFeePayment(formData: FormData) {
   const schoolId = await currentSchoolId();
 
   const invoiceId = Number(formData.get("invoiceId"));
-  const amount = Number(formData.get("amount"));
+  const parsedAmount = parseNprToPaisa(formData.get("amount"));
   const paymentMethod = String(formData.get("paymentMethod") || "cash");
   const transactionRef = String(formData.get("transactionRef") ?? "").trim();
 
   if (
     !Number.isInteger(invoiceId) || invoiceId <= 0 ||
-    !Number.isFinite(amount) || amount <= 0 ||
     !["cash", "bank", "online", "cheque"].includes(paymentMethod)
   ) {
     await flashTo("/fees", "Enter valid payment details.", true);
+    return;
+  }
+  if (!parsedAmount.ok) {
+    await flashTo("/fees", parsedAmount.error, true);
+    return;
   }
 
-  const amountPaisa = Math.round(amount * 100);
-  if (!Number.isSafeInteger(amountPaisa) || amountPaisa <= 0) {
-    await flashTo("/fees", "Invalid payment amount.", true);
-  }
+  const amountPaisa = parsedAmount.paisa;
 
   let receiptNo = "";
   let paymentFailure: string | null = null;
@@ -270,8 +392,8 @@ export async function collectFeePayment(formData: FormData) {
   try {
     await client.query("BEGIN");
 
-    const invoiceResult = await client.query<{ id: number; total_paisa: number }>(
-      "SELECT id, total_paisa FROM fee_invoices WHERE id = $1 AND school_id = $2 FOR UPDATE",
+    const invoiceResult = await client.query<{ id: number; total_paisa: number; status: string }>(
+      "SELECT id, total_paisa, status FROM fee_invoices WHERE id = $1 AND school_id = $2 FOR UPDATE",
       [invoiceId, schoolId],
     );
     const invoice = invoiceResult.rows[0];
@@ -279,9 +401,12 @@ export async function collectFeePayment(formData: FormData) {
     if (!invoice) {
       paymentFailure = "Invoice not found.";
       await client.query("ROLLBACK");
+    } else if (invoice.status === "void") {
+      paymentFailure = "This invoice has been voided and cannot accept payments.";
+      await client.query("ROLLBACK");
     } else {
       const paidResult = await client.query<{ total: string | number }>(
-        "SELECT COALESCE(SUM(amount_paisa), 0)::int AS total FROM fee_payments WHERE invoice_id = $1 AND school_id = $2",
+        "SELECT COALESCE(SUM(amount_paisa), 0)::bigint AS total FROM fee_payments WHERE invoice_id = $1 AND school_id = $2 AND status = 'completed'",
         [invoiceId, schoolId],
       );
       const paid = Number(paidResult.rows[0]?.total ?? 0);
@@ -298,8 +423,8 @@ export async function collectFeePayment(formData: FormData) {
 
         await client.query(
           `INSERT INTO fee_payments
-            (invoice_id, receipt_no, amount_paisa, payment_method, transaction_ref, received_by_id, school_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+            (invoice_id, receipt_no, amount_paisa, payment_method, transaction_ref, received_by_id, school_id, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'completed')`,
           [invoiceId, receiptNo, amountPaisa, paymentMethod, transactionRef || null, user.id, schoolId],
         );
 
@@ -320,10 +445,165 @@ export async function collectFeePayment(formData: FormData) {
 
   if (paymentFailure) {
     await flashTo("/fees", paymentFailure, true);
+    return;
   }
 
-  await logAudit(user.id, "Collected fee payment", "fee_payment", invoiceId, `${receiptNo}: ${amount}`);
+  await logAudit(user.id, "Collected fee payment", "fee_payment", invoiceId, `${receiptNo}: ${money(amountPaisa)}`);
   await flashTo("/fees", `Payment recorded. Receipt: ${receiptNo}`);
+}
+
+export async function voidFeeInvoice(formData: FormData) {
+  "use server";
+  const user = await requireRole("admin");
+  const schoolId = await currentSchoolId();
+  const invoiceId = Number(formData.get("invoiceId"));
+  const reason = String(formData.get("reason") ?? "").trim().slice(0, 300);
+
+  if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) {
+    await flashTo("/fees", "Invalid invoice.", true);
+    return;
+  }
+  if (reason.length < 3) {
+    await flashTo("/fees", "Enter a short reason for voiding this invoice.", true);
+    return;
+  }
+
+  let failure: string | null = null;
+  let invoiceNo = "";
+  const client = await feePaymentPool.connect();
+  try {
+    await client.query("BEGIN");
+    const invoiceResult = await client.query<{ id: number; invoice_no: string; status: string }>(
+      "SELECT id, invoice_no, status FROM fee_invoices WHERE id = $1 AND school_id = $2 FOR UPDATE",
+      [invoiceId, schoolId],
+    );
+    const invoice = invoiceResult.rows[0];
+    if (!invoice) {
+      failure = "Invoice not found.";
+      await client.query("ROLLBACK");
+    } else if (invoice.status === "void") {
+      failure = "This invoice is already voided.";
+      await client.query("ROLLBACK");
+    } else {
+      const paymentsResult = await client.query<{ count: number; total: string | number }>(
+        "SELECT count(*)::int AS count, COALESCE(SUM(amount_paisa), 0)::bigint AS total FROM fee_payments WHERE invoice_id = $1 AND school_id = $2 AND status = 'completed'",
+        [invoiceId, schoolId],
+      );
+      if (Number(paymentsResult.rows[0]?.count ?? 0) > 0 || Number(paymentsResult.rows[0]?.total ?? 0) > 0) {
+        failure = "Reverse the recorded payment(s) before voiding this invoice.";
+        await client.query("ROLLBACK");
+      } else {
+        await client.query(
+          "UPDATE fee_invoices SET status = 'void', voided_at = now(), voided_by_id = $1, void_reason = $2 WHERE id = $3 AND school_id = $4",
+          [user.id, reason, invoiceId, schoolId],
+        );
+        await client.query("COMMIT");
+        invoiceNo = invoice.invoice_no;
+      }
+    }
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  if (failure) {
+    await flashTo("/fees", failure, true);
+    return;
+  }
+
+  await logAudit(user.id, "Voided fee invoice", "fee_invoice", invoiceId, `${invoiceNo}: ${reason}`);
+  await flashTo("/fees", `Invoice ${invoiceNo} voided. Its history is preserved.`);
+}
+
+export async function reverseFeePayment(formData: FormData) {
+  "use server";
+  const user = await requireRole("admin");
+  const schoolId = await currentSchoolId();
+  const paymentId = Number(formData.get("paymentId"));
+  const reason = String(formData.get("reason") ?? "").trim().slice(0, 300);
+
+  if (!Number.isSafeInteger(paymentId) || paymentId <= 0) {
+    await flashTo("/fees", "Invalid payment record.", true);
+    return;
+  }
+  if (reason.length < 3) {
+    await flashTo("/fees", "Enter a short reason for reversing this payment.", true);
+    return;
+  }
+
+  let failure: string | null = null;
+  let receiptNo = "";
+  const client = await feePaymentPool.connect();
+  try {
+    await client.query("BEGIN");
+    const paymentResult = await client.query<{
+      id: number;
+      invoice_id: number;
+      receipt_no: string;
+      status: string;
+    }>(
+      "SELECT id, invoice_id, receipt_no, status FROM fee_payments WHERE id = $1 AND school_id = $2 FOR UPDATE",
+      [paymentId, schoolId],
+    );
+    const payment = paymentResult.rows[0];
+    if (!payment) {
+      failure = "Payment record not found.";
+      await client.query("ROLLBACK");
+    } else if (payment.status === "reversed") {
+      failure = "This payment was already reversed.";
+      await client.query("ROLLBACK");
+    } else {
+      const invoiceResult = await client.query<{ id: number; total_paisa: number; status: string }>(
+        "SELECT id, total_paisa, status FROM fee_invoices WHERE id = $1 AND school_id = $2 FOR UPDATE",
+        [payment.invoice_id, schoolId],
+      );
+      const invoice = invoiceResult.rows[0];
+      if (!invoice) {
+        failure = "Invoice not found.";
+        await client.query("ROLLBACK");
+      } else {
+        await client.query(
+          "UPDATE fee_payments SET status = 'reversed', reversed_at = now(), reversed_by_id = $1, reversal_reason = $2 WHERE id = $3 AND school_id = $4",
+          [user.id, reason, paymentId, schoolId],
+        );
+        const remainingResult = await client.query<{ total: string | number }>(
+          "SELECT COALESCE(SUM(amount_paisa), 0)::bigint AS total FROM fee_payments WHERE invoice_id = $1 AND school_id = $2 AND status = 'completed'",
+          [payment.invoice_id, schoolId],
+        );
+        const remaining = Number(remainingResult.rows[0]?.total ?? 0);
+        const total = Number(invoice.total_paisa);
+        const nextStatus =
+          invoice.status === "void"
+            ? "void"
+            : remaining >= total
+              ? "paid"
+              : remaining > 0
+                ? "partial"
+                : "issued";
+        await client.query(
+          "UPDATE fee_invoices SET status = $1 WHERE id = $2 AND school_id = $3",
+          [nextStatus, payment.invoice_id, schoolId],
+        );
+        await client.query("COMMIT");
+        receiptNo = payment.receipt_no;
+      }
+    }
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  if (failure) {
+    await flashTo("/fees", failure, true);
+    return;
+  }
+
+  await logAudit(user.id, "Reversed fee payment", "fee_payment", paymentId, `${receiptNo}: ${reason}`);
+  await flashTo("/fees", `Payment ${receiptNo} reversed. The invoice balance has been updated.`);
 }
 
 export default async function FeesPage() {
@@ -336,6 +616,7 @@ export default async function FeesPage() {
       id: feeStructures.id,
       amountPaisa: feeStructures.amountPaisa,
       frequency: feeStructures.frequency,
+      isActive: feeStructures.isActive,
       category: feeCategories.name,
       className: classes.name,
       yearName: academicYears.name,
@@ -344,11 +625,14 @@ export default async function FeesPage() {
       .innerJoin(feeCategories, and(eq(feeCategories.id, feeStructures.categoryId), eq(feeCategories.schoolId, schoolId)))
       .innerJoin(classes, and(eq(classes.id, feeStructures.classId), eq(classes.schoolId, schoolId)))
       .innerJoin(academicYears, and(eq(academicYears.id, feeStructures.academicYearId), eq(academicYears.schoolId, schoolId)))
-      .where(and(eq(feeStructures.isActive, true), eq(feeStructures.schoolId, schoolId)))
+      .where(eq(feeStructures.schoolId, schoolId))
       .orderBy(desc(feeStructures.id)),
     db.select().from(academicYears).where(eq(academicYears.schoolId, schoolId)).orderBy(desc(academicYears.id)),
     db.select().from(classes).where(eq(classes.schoolId, schoolId)).orderBy(classes.sortOrder),
   ]);
+
+  const activeCategories = categories.filter((category) => category.isActive);
+  const activeStructures = structures.filter((structure) => structure.isActive);
 
   let visibleStudentIds: number[] | null = null;
 
@@ -372,12 +656,14 @@ export default async function FeesPage() {
     invoiceNo: feeInvoices.invoiceNo,
     studentId: feeInvoices.studentId,
     studentName: students.name,
+    studentDeletedAt: students.deletedAt,
     yearName: academicYears.name,
     issueDate: feeInvoices.issueDate,
     dueDate: feeInvoices.dueDate,
     totalPaisa: feeInvoices.totalPaisa,
     status: feeInvoices.status,
-    paidPaisa: sql<number>`coalesce((select sum(${feePayments.amountPaisa}) from ${feePayments} where ${feePayments.invoiceId} = ${feeInvoices.id} and ${feePayments.schoolId} = ${schoolId}), 0)::int`,
+    voidReason: feeInvoices.voidReason,
+    paidPaisa: sql<number>`coalesce((select sum(${feePayments.amountPaisa}) from ${feePayments} where ${feePayments.invoiceId} = ${feeInvoices.id} and ${feePayments.schoolId} = ${schoolId} and ${feePayments.status} = 'completed'), 0)::bigint`,
   })
     .from(feeInvoices)
     .innerJoin(students, and(eq(students.id, feeInvoices.studentId), eq(students.schoolId, schoolId)))
@@ -386,7 +672,12 @@ export default async function FeesPage() {
   const invoices = user.role === "admin"
     ? await invoiceQuery.where(eq(feeInvoices.schoolId, schoolId)).orderBy(desc(feeInvoices.createdAt))
     : visibleStudentIds && visibleStudentIds.length > 0
-      ? await invoiceQuery.where(and(eq(feeInvoices.schoolId, schoolId), inArray(feeInvoices.studentId, visibleStudentIds), isNull(students.deletedAt))).orderBy(desc(feeInvoices.createdAt))
+      ? await invoiceQuery.where(and(
+          eq(feeInvoices.schoolId, schoolId),
+          inArray(feeInvoices.studentId, visibleStudentIds),
+          isNull(students.deletedAt),
+          ne(feeInvoices.status, "void"),
+        )).orderBy(desc(feeInvoices.createdAt))
       : [];
 
   if (user.role !== "admin") {
@@ -433,11 +724,17 @@ export default async function FeesPage() {
       amountPaisa: feePayments.amountPaisa,
       method: feePayments.paymentMethod,
       paidAt: feePayments.paidAt,
-    }).from(feePayments).where(eq(feePayments.schoolId, schoolId)).orderBy(desc(feePayments.paidAt)).limit(10),
+      status: feePayments.status,
+      reversalReason: feePayments.reversalReason,
+      reversedAt: feePayments.reversedAt,
+    }).from(feePayments).where(eq(feePayments.schoolId, schoolId)).orderBy(desc(feePayments.paidAt)).limit(25),
   ]);
 
-  const totalBilled = invoices.reduce((sum, invoice) => sum + invoice.totalPaisa, 0);
-  const totalPaid = invoices.reduce((sum, invoice) => sum + Number(invoice.paidPaisa), 0);
+  const activeInvoices = invoices.filter(
+    (invoice) => invoice.status !== "void" && !invoice.studentDeletedAt,
+  );
+  const totalBilled = activeInvoices.reduce((sum, invoice) => sum + invoice.totalPaisa, 0);
+  const totalPaid = activeInvoices.reduce((sum, invoice) => sum + Number(invoice.paidPaisa), 0);
   const totalDue = Math.max(0, totalBilled - totalPaid);
 
   return (
@@ -445,16 +742,16 @@ export default async function FeesPage() {
       <PageHead title="Fee Management" sub="Manage fee categories, class fee structures, student invoices and payments" />
 
       <div className="grid sm:grid-cols-3 gap-3 mb-5">
-        <div className="card p-4"><p className="text-xs text-muted">Total invoiced</p><p className="text-xl font-bold">{money(totalBilled)}</p></div>
-        <div className="card p-4"><p className="text-xs text-muted">Total collected</p><p className="text-xl font-bold text-forest">{money(totalPaid)}</p></div>
-        <div className="card p-4"><p className="text-xs text-muted">Outstanding</p><p className="text-xl font-bold text-danger">{money(totalDue)}</p></div>
+        <div className="card p-4"><p className="text-xs text-muted">Total invoiced (active students)</p><p className="text-xl font-bold">{money(totalBilled)}</p></div>
+        <div className="card p-4"><p className="text-xs text-muted">Total collected (active students)</p><p className="text-xl font-bold text-forest">{money(totalPaid)}</p></div>
+        <div className="card p-4"><p className="text-xs text-muted">Outstanding (active students)</p><p className="text-xl font-bold text-danger">{money(totalDue)}</p></div>
       </div>
 
       <div className="grid lg:grid-cols-2 gap-4 mb-5">
         <section className="card p-5">
           <h2 className="font-bold mb-3">Add fee category</h2>
           <form action={addFeeCategory} className="space-y-3">
-            <Field label="Category name"><input className="inp" name="name" placeholder="Tuition Fee" required /></Field>
+            <Field label="Category name"><input className="inp" name="name" placeholder="Tuition Fee" maxLength={80} required /></Field>
             <Field label="Description"><input className="inp" name="description" placeholder="Optional description" /></Field>
             <button className="btn-primary">Add category</button>
           </form>
@@ -466,7 +763,7 @@ export default async function FeesPage() {
             <Field label="Fee category">
               <select className="inp" name="categoryId" required defaultValue="">
                 <option value="" disabled>Select category</option>
-                {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                {activeCategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </Field>
             <Field label="Class">
@@ -482,7 +779,7 @@ export default async function FeesPage() {
               </select>
             </Field>
             <Field label="Amount (NPR)">
-              <input className="inp" name="amount" type="number" min="0.01" step="0.01" required />
+              <input className="inp" name="amount" type="number" min="0.01" max="10000000" step="0.01" required />
             </Field>
             <Field label="Frequency">
               <select className="inp" name="frequency" defaultValue="one_time">
@@ -509,20 +806,83 @@ export default async function FeesPage() {
           <Field label="Fee structure">
             <select className="inp" name="structureId" required defaultValue="">
               <option value="" disabled>Select fee structure</option>
-              {structures.map((s) => <option key={s.id} value={s.id}>{s.className} · {s.category} · {s.yearName} · {money(s.amountPaisa)}</option>)}
+              {activeStructures.map((s) => <option key={s.id} value={s.id}>{s.className} · {s.category} · {s.yearName} · {money(s.amountPaisa)}</option>)}
             </select>
           </Field>
-          <Field label="Due date"><input className="inp" name="dueDate" type="date" required /></Field>
+          <Field label="Due date"><input className="inp" name="dueDate" type="date" min={todayStr()} required /></Field>
           <button className="btn-primary">Create invoice</button>
         </form>
+      </section>
+
+      <section className="card overflow-hidden mb-5">
+        <div className="p-5 pb-2"><h2 className="font-bold">Fee categories</h2></div>
+        {categories.length === 0 ? <Empty icon="file" title="No fee categories created" /> : (
+          <div className="overflow-x-auto"><table className="tbl">
+            <thead><tr><th>Category</th><th>Description</th><th>Status</th><th className="text-right">Actions</th></tr></thead>
+            <tbody>{categories.map((c) => (
+              <tr key={c.id} className={!c.isActive ? "opacity-70" : ""}>
+                <td className="font-semibold">{c.name}</td>
+                <td className="text-xs text-muted">{c.description ?? "—"}</td>
+                <td>{c.isActive ? <Badge tone="green">Active</Badge> : <Badge tone="gray">Archived</Badge>}</td>
+                <td className="text-right">
+                  {c.isActive ? (
+                    <ConfirmButton
+                      action={setFeeCategoryActive}
+                      icon="database"
+                      label="Archive"
+                      className="btn-ghost btn-sm"
+                      message={`Archive fee category "${c.name}"? Its active fee structures will also be archived; historical invoices are preserved.`}
+                      confirmText="Archive"
+                      fields={[{ name: "id", value: String(c.id) }, { name: "active", value: "false" }]}
+                    />
+                  ) : (
+                    <form action={setFeeCategoryActive} className="inline">
+                      <input type="hidden" name="id" value={c.id} />
+                      <input type="hidden" name="active" value="true" />
+                      <button className="btn-ghost btn-sm">Restore</button>
+                    </form>
+                  )}
+                </td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        )}
       </section>
 
       <section className="card overflow-hidden mb-5">
         <div className="p-5 pb-2"><h2 className="font-bold">Fee structures</h2></div>
         {structures.length === 0 ? <Empty icon="file" title="No fee structures created" /> : (
           <div className="overflow-x-auto"><table className="tbl">
-            <thead><tr><th>Category</th><th>Class</th><th>Academic year</th><th>Frequency</th><th>Amount</th></tr></thead>
-            <tbody>{structures.map((s) => <tr key={s.id}><td className="font-semibold">{s.category}</td><td>{s.className}</td><td>{s.yearName}</td><td>{s.frequency}</td><td className="font-bold">{money(s.amountPaisa)}</td></tr>)}</tbody>
+            <thead><tr><th>Category</th><th>Class</th><th>Academic year</th><th>Frequency</th><th>Amount</th><th>Status</th><th className="text-right">Actions</th></tr></thead>
+            <tbody>{structures.map((s) => (
+              <tr key={s.id} className={!s.isActive ? "opacity-70" : ""}>
+                <td className="font-semibold">{s.category}</td>
+                <td>{s.className}</td>
+                <td>{s.yearName}</td>
+                <td>{s.frequency}</td>
+                <td className="font-bold">{money(s.amountPaisa)}</td>
+                <td>{s.isActive ? <Badge tone="green">Active</Badge> : <Badge tone="gray">Archived</Badge>}</td>
+                <td className="text-right">
+                  {s.isActive ? (
+                    <ConfirmButton
+                      action={setFeeStructureActive}
+                      icon="database"
+                      label="Archive"
+                      className="btn-ghost btn-sm"
+                      message={`Archive this fee structure (${s.className} · ${s.category} · ${money(s.amountPaisa)})? Existing invoices and payments are preserved.`}
+                      confirmText="Archive"
+                      fields={[{ name: "id", value: String(s.id) }, { name: "active", value: "false" }]}
+                    />
+                  ) : (
+                    <form action={setFeeStructureActive} className="inline">
+                      <input type="hidden" name="id" value={s.id} />
+                      <input type="hidden" name="active" value="true" />
+                      <button className="btn-ghost btn-sm">Restore</button>
+                    </form>
+                  )}
+                </td>
+              </tr>
+            ))}</tbody>
           </table></div>
         )}
       </section>
@@ -531,25 +891,59 @@ export default async function FeesPage() {
         <div className="p-5 pb-2"><h2 className="font-bold">Student invoices and payment collection</h2></div>
         {invoices.length === 0 ? <Empty icon="file" title="No invoices created yet" /> : (
           <div className="overflow-x-auto"><table className="tbl">
-            <thead><tr><th>Invoice</th><th>Student</th><th>Year</th><th>Total</th><th>Paid</th><th>Balance</th><th>Collect payment</th></tr></thead>
+            <thead><tr><th>Invoice</th><th>Student</th><th>Year</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th><th>Collect payment / Void</th></tr></thead>
             <tbody>{invoices.map((i) => {
               const paid = Number(i.paidPaisa);
-              const balance = Math.max(0, i.totalPaisa - paid);
-              return <tr key={i.id}>
+              const balance = i.status === "void" ? 0 : Math.max(0, i.totalPaisa - paid);
+              return <tr key={i.id} className={i.status === "void" || i.studentDeletedAt ? "opacity-75" : ""}>
                 <td className="font-bold">{i.invoiceNo}<div className="text-xs text-muted">Due {i.dueDate}</div></td>
-                <td>{i.studentName}</td><td>{i.yearName}</td><td>{money(i.totalPaisa)}</td><td>{money(paid)}</td>
+                <td>
+                  {i.studentName}
+                  {i.studentDeletedAt && <div><Badge tone="gray">Withdrawn</Badge></div>}
+                </td>
+                <td>{i.yearName}</td>
+                <td>{money(i.totalPaisa)}</td>
+                <td>{money(paid)}</td>
                 <td className="font-bold">{money(balance)}</td>
-                <td>{balance > 0 ? (
-                  <form action={collectFeePayment} className="flex flex-wrap gap-1.5 min-w-[230px]">
-                    <input type="hidden" name="invoiceId" value={i.id} />
-                    <input className="inp w-24" name="amount" type="number" min="0.01" max={(balance / 100).toFixed(2)} step="0.01" placeholder="NPR" required />
-                    <select className="inp w-24" name="paymentMethod" defaultValue="cash">
-                      <option value="cash">Cash</option><option value="bank">Bank</option><option value="online">Online</option><option value="cheque">Cheque</option>
-                    </select>
-                    <input className="inp w-32" name="transactionRef" placeholder="Ref / cheque no." />
-                    <button className="btn-primary btn-sm">Collect</button>
-                  </form>
-                ) : <Badge tone="green">Fully paid</Badge>}</td>
+                <td>
+                  <Badge tone={invoiceTone(i.status)}>{invoiceLabel(i.status)}</Badge>
+                  {i.status === "void" && i.voidReason && <div className="mt-1 max-w-[160px] text-[10px] text-muted">{i.voidReason}</div>}
+                </td>
+                <td>
+                  {i.status === "void" ? (
+                    <span className="text-xs font-semibold text-muted">Voided — history preserved</span>
+                  ) : balance > 0 ? (
+                    <form action={collectFeePayment} className="flex flex-wrap gap-1.5 min-w-[230px]">
+                      <input type="hidden" name="invoiceId" value={i.id} />
+                      <input className="inp w-24" name="amount" type="number" min="0.01" max={(balance / 100).toFixed(2)} step="0.01" placeholder="NPR" required />
+                      <select className="inp w-24" name="paymentMethod" defaultValue="cash">
+                        <option value="cash">Cash</option><option value="bank">Bank</option><option value="online">Online</option><option value="cheque">Cheque</option>
+                      </select>
+                      <input className="inp w-32" name="transactionRef" placeholder="Ref / cheque no." />
+                      <button className="btn-primary btn-sm">Collect</button>
+                    </form>
+                  ) : <Badge tone="green">Fully paid</Badge>}
+                  {i.status !== "void" && paid === 0 && (
+                    <div className="mt-1.5">
+                      <FormModal title={`Void invoice ${i.invoiceNo}`} btnClass="btn-ghost btn-sm" icon="trash" label="Void">
+                        <form action={voidFeeInvoice} className="grid gap-3.5">
+                          <input type="hidden" name="invoiceId" value={i.id} />
+                          <p className="text-xs leading-5 text-muted">Voiding keeps the invoice, items and audit history, and removes it from active fee totals.</p>
+                          <Field label="Reason for voiding *">
+                            <input name="reason" required minLength={3} maxLength={300} className="inp" placeholder="e.g. Issued to wrong student" />
+                          </Field>
+                          <div className="flex justify-end gap-2">
+                            <ModalCancel />
+                            <button className="btn-danger btn-sm" type="submit">Void invoice</button>
+                          </div>
+                        </form>
+                      </FormModal>
+                    </div>
+                  )}
+                  {i.status !== "void" && paid > 0 && (
+                    <div className="mt-1 text-[10px] text-muted">Reverse payments before voiding</div>
+                  )}
+                </td>
               </tr>;
             })}</tbody>
           </table></div>
@@ -560,13 +954,43 @@ export default async function FeesPage() {
         <div className="p-5 pb-2"><h2 className="font-bold">Recent payments</h2></div>
         {paymentRows.length === 0 ? <Empty icon="file" title="No payments received yet" /> : (
           <div className="overflow-x-auto"><table className="tbl">
-            <thead><tr><th>Receipt</th><th>Invoice ID</th><th>Amount</th><th>Method</th><th>Date</th><th>Action</th></tr></thead>
-            <tbody>{paymentRows.map((p) => <tr key={p.id}><td className="font-bold">{p.receiptNo}</td><td>{p.invoiceId}</td><td>{money(p.amountPaisa)}</td><td>{p.method}</td><td>{new Date(p.paidAt).toLocaleString()}</td><td><a href={`/fees/receipts/${p.id}`} className="text-blue-600 hover:underline font-semibold">View / Print Receipt</a></td></tr>)}</tbody>
+            <thead><tr><th>Receipt</th><th>Invoice ID</th><th>Amount</th><th>Method</th><th>Date</th><th>Status</th><th className="text-right">Actions</th></tr></thead>
+            <tbody>{paymentRows.map((p) => (
+              <tr key={p.id} className={p.status === "reversed" ? "opacity-75" : ""}>
+                <td className="font-bold">{p.receiptNo}</td>
+                <td>{p.invoiceId}</td>
+                <td>{money(p.amountPaisa)}</td>
+                <td>{p.method}</td>
+                <td>{new Date(p.paidAt).toLocaleString()}</td>
+                <td>
+                  {p.status === "reversed" ? <Badge tone="red">Reversed</Badge> : <Badge tone="green">Completed</Badge>}
+                  {p.status === "reversed" && p.reversalReason && <div className="mt-1 max-w-[160px] text-[10px] text-muted">{p.reversalReason}</div>}
+                </td>
+                <td className="text-right whitespace-nowrap">
+                  <a href={`/fees/receipts/${p.id}`} className="text-blue-600 hover:underline font-semibold">View / Print</a>
+                  {p.status === "completed" && (
+                    <div className="mt-1">
+                      <FormModal title={`Reverse payment ${p.receiptNo}`} btnClass="btn-ghost btn-sm" icon="refresh" label="Reverse">
+                        <form action={reverseFeePayment} className="grid gap-3.5">
+                          <input type="hidden" name="paymentId" value={p.id} />
+                          <p className="text-xs leading-5 text-muted">The payment record is kept and marked reversed; the invoice balance and status are recalculated. Record a refund separately if money was returned.</p>
+                          <Field label="Reason for reversal *">
+                            <input name="reason" required minLength={3} maxLength={300} className="inp" placeholder="e.g. Cheque bounced / refunded" />
+                          </Field>
+                          <div className="flex justify-end gap-2">
+                            <ModalCancel />
+                            <button className="btn-danger btn-sm" type="submit">Reverse payment</button>
+                          </div>
+                        </form>
+                      </FormModal>
+                    </div>
+                  )}
+                </td>
+              </tr>
+            ))}</tbody>
           </table></div>
         )}
       </section>
     </>
   );
 }
-
-

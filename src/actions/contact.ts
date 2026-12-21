@@ -8,6 +8,7 @@ import { flashTo } from "@/actions/auth";
 import { logAudit } from "@/lib/auth";
 import { requirePlatformAdmin } from "@/lib/platform-auth";
 import { consumeRateLimit, getClientIp } from "@/lib/rate-limit";
+import { redactCredentials } from "@/lib/contact-safety";
 
 export type ContactState = {
   ok: boolean;
@@ -58,19 +59,23 @@ export async function submitContactInquiry(
     };
   }
 
+  const { text: safeMessage, found: credentialRedacted } = redactCredentials(message);
+
   await db.insert(contactInquiries).values({
     name,
     email,
     institution: institution || null,
     subject,
-    message,
+    message: safeMessage,
   });
 
   revalidatePath("/superadmin/messages");
 
   return {
     ok: true,
-    message: "Thanks — your message has been received. We will reply by email.",
+    message: credentialRedacted
+      ? "Thanks — your message has been received. For your security, password/secret-like text was removed from your message. If you shared a real password, please change it now."
+      : "Thanks — your message has been received. We will reply by email.",
   };
 }
 

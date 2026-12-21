@@ -1,6 +1,6 @@
-import { eq, and, sql, desc } from "drizzle-orm";
+import { eq, and, sql, desc, isNull } from "drizzle-orm";
 import { db } from "@/db";
-import { academicYears, enrollments, examinations } from "@/db/schema";
+import { academicYears, enrollments, examinations, students } from "@/db/schema";
 import { requireRole, logAudit } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
@@ -58,12 +58,20 @@ export default async function AcademicYearsPage() {
   const schoolId = await currentSchoolId();
   const [yearsList, enrRows, examRows] = await Promise.all([
     db.select().from(academicYears).where(eq(academicYears.schoolId, schoolId)).orderBy(desc(academicYears.id)),
-    db.select({ yearId: enrollments.academicYearId, status: enrollments.status }).from(enrollments).where(eq(enrollments.schoolId, schoolId)),
+    db
+      .select({ yearId: enrollments.academicYearId, status: enrollments.status, studentId: enrollments.studentId })
+      .from(enrollments)
+      .innerJoin(students, and(eq(students.id, enrollments.studentId), eq(students.schoolId, schoolId), isNull(students.deletedAt)))
+      .where(eq(enrollments.schoolId, schoolId)),
     db.select({ yearId: examinations.academicYearId }).from(examinations).where(eq(examinations.schoolId, schoolId)),
   ]);
   const years = yearsList.map((y) => ({
     y,
-    students: enrRows.filter((e) => e.yearId === y.id && e.status === "active").length,
+    students: new Set(
+      enrRows
+        .filter((e) => e.yearId === y.id && e.status === "active")
+        .map((e) => e.studentId),
+    ).size,
     exams: examRows.filter((e) => e.yearId === y.id).length,
   }));
 

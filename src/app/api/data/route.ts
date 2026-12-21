@@ -1,5 +1,3 @@
-﻿import { isPlatformAdminUser } from "@/lib/platform-identity";
-
 import { NextResponse } from "next/server";
 import { eq, and, inArray, ne, sql, getTableColumns } from "drizzle-orm";
 import { db } from "@/db";
@@ -30,7 +28,8 @@ import {
   feeInvoiceItems,
   feePayments,
 } from "@/db/schema";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, hashPassword } from "@/lib/auth";
+import crypto from "node:crypto";
 import { PLATFORM_OWNER_USER_ID } from "@/lib/platform-auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { computeClassResults, getScale } from "@/lib/grading";
@@ -101,13 +100,9 @@ export async function GET(req: Request) {
     );
   }
 
-  if (isPlatformAdminUser(user)) {
-    return NextResponse.json(
-      { error: "Forbidden: Platform owner cannot access school resources." },
-      { status: 403, headers: { "Cache-Control": "private, no-store" } }
-    );
-  }
-
+  // School-scoped access is derived from the signed-in user's own schoolId.
+  // The platform owner is also a school administrator, so they may export and
+  // back up their own school, but never any other tenant.
   const schoolId = await currentSchoolId();
 
   const url = new URL(req.url);
@@ -196,15 +191,27 @@ export async function GET(req: Request) {
     const out: Record<string, unknown[]> = {};
 
     for (const [name, table] of tables) {
-      out[name] = name === "settings"
-        ? (await db.select().from(settings)).filter((r) => isTenantSettingKey(r.key, schoolId))
-        : await db.select().from(table as any).where(eq((table as any).schoolId, schoolId));
+      if (name === "settings") {
+        out[name] = (await db.select().from(settings)).filter((r) => isTenantSettingKey(r.key, schoolId));
+        continue;
+      }
+      const rows = await db.select().from(table as any).where(eq((table as any).schoolId, schoolId));
+      out[name] =
+        name === "users"
+          ? rows.map((row: Record<string, unknown>) => {
+              // Authentication secrets never leave the database in a school backup.
+              const { passwordHash: _passwordHash, ...safe } = row;
+              return safe;
+            })
+          : rows;
     }
 
     return new Response(
       JSON.stringify(
         {
           app: "sjjs-sms",
+          version: 2,
+          credentialsIncluded: false,
           schoolId,
           exportedAt: new Date().toISOString(),
           data: out,
@@ -516,12 +523,6 @@ export async function POST(req: Request) {
     );
   }
 
-  if (isPlatformAdminUser(user)) {
-    return NextResponse.json(
-      { error: "Forbidden: Platform owner cannot access school resources." },
-      { status: 403, headers: { "Cache-Control": "private, no-store" } }
-    );
-  }
   if (user.role !== "admin") {
     return NextResponse.json(
       { error: "Admin only" },
@@ -621,18 +622,43 @@ export async function POST(req: Request) {
 
   const prepared: [string, any, Record<string, unknown>[]][] = [];
   try {
+    const existingUsers = await db
+      .select({ id: users.id, email: users.email, passwordHash: users.passwordHash })
+      .from(users)
+      .where(eq(users.schoolId, schoolId));
+    const existingHashById = new Map(existingUsers.map((u) => [u.id, u.passwordHash]));
+    const existingHashByEmail = new Map(
+      existingUsers.map((u) => [u.email.trim().toLowerCase(), u.passwordHash]),
+    );
+
     for (const [name, table] of tenantTables) {
       const rows = (payload.data[name] as unknown[]).map((raw) =>
         prepareRow(table, raw, schoolId, name)
       );
       // The platform owner account is managed outside school restores.
-      prepared.push([
-        name,
-        table,
-        name === "users"
-          ? rows.filter((r) => r.id !== PLATFORM_OWNER_USER_ID)
-          : rows,
-      ]);
+      if (name === "users") {
+        const safeUsers = rows
+          .filter((r) => r.id !== PLATFORM_OWNER_USER_ID)
+          .map((r) => {
+            const id = Number(r.id);
+            const email = typeof r.email === "string" ? r.email.trim().toLowerCase() : "";
+            const existingHash =
+              (Number.isSafeInteger(id) ? existingHashById.get(id) : undefined) ??
+              (email ? existingHashByEmail.get(email) : undefined);
+            return {
+              ...r,
+              // Never import password hashes from a backup file. Existing
+              // accounts keep their current hash; new accounts get an
+              // unguessable random password that an admin must reset.
+              passwordHash:
+                existingHash ??
+                hashPassword(crypto.randomBytes(32).toString("hex")),
+            };
+          });
+        prepared.push([name, table, safeUsers]);
+      } else {
+        prepared.push([name, table, rows]);
+      }
     }
   } catch (error) {
     return NextResponse.json(

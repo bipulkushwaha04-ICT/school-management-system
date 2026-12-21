@@ -1,10 +1,10 @@
 
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { settings as settingsTable, gradingScale, schools } from "@/db/schema";
 import { requireRole, logAudit } from "@/lib/auth";
 import { flashTo } from "@/actions/auth";
-import { DEFAULT_SCALE, getSchool, settingKey } from "@/lib/grading";
+import { DEFAULT_SCALE, getSchool, settingKey, validateGradingScale, type ScaleRow } from "@/lib/grading";
 import { currentSchoolId } from "@/lib/tenant";
 import { PageHead, Icon, Field, Badge } from "@/components/ui";
 import { RestoreForm } from "./RestoreForm";
@@ -76,81 +76,63 @@ export async function saveSchoolSettings(formData: FormData) {
   await flashTo("/settings", "School settings saved.");
 }
 
-export async function saveScaleRow(formData: FormData) {
+export async function saveGradingScale(formData: FormData) {
   "use server";
 
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
 
-  const id = Number(formData.get("id") ?? 0);
-  const grade = String(formData.get("grade") ?? "").trim().slice(0, 5);
-  const minPct = Number(formData.get("minPct"));
-  const maxPct = Number(formData.get("maxPct"));
-  const points10 = Number(formData.get("points10"));
-  const isFail = formData.get("isFail") === "on";
-  const sortOrder = Number(formData.get("sortOrder") || 0);
-
-  const valid =
-    grade &&
-    Number.isInteger(id) && id >= 0 &&
-    Number.isInteger(minPct) && Number.isInteger(maxPct) &&
-    minPct >= 0 && maxPct <= 100 && minPct <= maxPct &&
-    Number.isInteger(points10) && points10 >= 0 && points10 <= 40 &&
-    Number.isInteger(sortOrder);
-
-  if (!valid) {
-    await flashTo("/settings", "Invalid scale row: check the grade, a 0 to 100 range and grade points of 0 to 4.0.", true);
+  const count = Number(formData.get("rowCount"));
+  if (!Number.isInteger(count) || count < 1 || count > 30) {
+    await flashTo("/settings", "The grading scale is invalid. Reload the page and try again.", true);
     return;
   }
 
-  const values = { grade, minPct, maxPct, points10, isFail, sortOrder };
-  if (id > 0) {
-    const [duplicate] = await db
-      .select({ id: gradingScale.id })
-      .from(gradingScale)
-      .where(and(eq(gradingScale.schoolId, schoolId), eq(gradingScale.grade, grade), ne(gradingScale.id, id)))
-      .limit(1);
-    if (duplicate) await flashTo("/settings", `Grade ${grade} already exists in this school's scale.`, true);
-    const updated = await db
-      .update(gradingScale)
-      .set(values)
-      .where(and(eq(gradingScale.id, id), eq(gradingScale.schoolId, schoolId)))
-      .returning({ id: gradingScale.id });
-    if (updated.length === 0) {
-      await flashTo("/settings", "That grading row was not found.", true);
-    }
-  } else {
-    // First edit on a school still using the default scale: materialise it.
-    const existing = await db
-      .select({ id: gradingScale.id })
-      .from(gradingScale)
-      .where(eq(gradingScale.schoolId, schoolId))
-      .limit(1);
-    if (existing.length === 0) {
-      await db.insert(gradingScale).values(
-        DEFAULT_SCALE.map((r, i) => ({ ...r, sortOrder: i + 1, schoolId })),
-      );
-    }
-    await db
-      .insert(gradingScale)
-      .values({ ...values, schoolId })
-      .onConflictDoUpdate({
-        target: [gradingScale.schoolId, gradingScale.grade],
-        set: values,
-      });
+  type CandidateRow = ScaleRow & { sortOrder: number };
+  const rows: CandidateRow[] = [];
+  for (let index = 0; index < count; index++) {
+    const grade = String(formData.get(`grade_${index}`) ?? "").trim().slice(0, 3);
+    const minPct = Number(formData.get(`minPct_${index}`));
+    const maxPct = Number(formData.get(`maxPct_${index}`));
+    const points10 = Number(formData.get(`points10_${index}`));
+    const isFail = formData.get(`isFail_${index}`) === "on";
+    rows.push({ grade, minPct, maxPct, points10, isFail, sortOrder: index + 1 });
   }
+
+  const validation = validateGradingScale(rows);
+  if (!validation.ok) {
+    await flashTo("/settings", validation.error, true);
+    return;
+  }
+
+  const values = rows.map((row) => ({
+    grade: row.grade,
+    minPct: row.minPct,
+    maxPct: row.maxPct,
+    points10: row.points10,
+    isFail: row.isFail,
+    sortOrder: row.sortOrder,
+    schoolId,
+  }));
+
+  // Replace the school's scale atomically so the validated rows are exactly
+  // what every result, marksheet and legend will read.
+  await db.batch([
+    db.delete(gradingScale).where(eq(gradingScale.schoolId, schoolId)),
+    db.insert(gradingScale).values(values),
+  ] as any);
 
   await logAudit(
     user.id,
     "Updated grading scale",
     "gradingScale",
     undefined,
-    `${grade}: ${minPct}-${maxPct}% → ${(points10 / 10).toFixed(1)}`
+    `${rows.length} grade bands saved`,
   );
 
   await flashTo(
     "/settings",
-    "Grading scale updated. New results will use the revised rules."
+    "Grading scale updated. New results will use the revised rules.",
   );
 }
 
@@ -261,111 +243,101 @@ export default async function SettingsPage() {
 
         <div className="space-y-3.5 min-w-0">
           <div className="card overflow-hidden">
-            <div className="px-5 pt-4 pb-2">
+            <div className="px-5 pt-4 pb-3">
               <h3 className="font-bold text-sm text-ink">
                 Nepal government grading scale
               </h3>
 
               <p className="text-xs text-muted mt-0.5">
-                Edit ranges or grade points — used automatically for every result.
-                Save each row after editing.
+                Edit the bands and save the whole scale. Bands must be contiguous,
+                non-overlapping and cover 0–100%; the failing band must start at 0%.
               </p>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th>Grade</th>
-                    <th>Min %</th>
-                    <th>Max %</th>
-                    <th>Points</th>
-                    <th>Fail</th>
-                    <th className="text-right">Save</th>
-                  </tr>
-                </thead>
+            <form action={saveGradingScale}>
+              <input type="hidden" name="rowCount" value={scale.length} />
+              <div className="overflow-x-auto">
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th>Grade</th>
+                      <th>Min %</th>
+                      <th>Max %</th>
+                      <th>Points (×10)</th>
+                      <th className="text-center">Fail</th>
+                    </tr>
+                  </thead>
 
-                <tbody>
-                  {scale.map((g) => (
-                    <tr key={`${g.id}-${g.grade}`}>
-                      <td className="px-0">
-                        <form
-                          action={saveScaleRow}
-                          className="flex items-center gap-1.5"
-                        >
+                  <tbody>
+                    {scale.map((g, index) => (
+                      <tr key={`${g.id}-${g.grade}-${index}`}>
+                        <td>
                           <input
-                            type="hidden"
-                            name="id"
-                            value={g.id}
-                          />
-
-                          <input
-                            type="hidden"
-                            name="sortOrder"
-                            value={g.sortOrder}
-                          />
-
-                          <input
-                            name="grade"
+                            name={`grade_${index}`}
                             defaultValue={g.grade}
-                            className="inp w-14 text-center font-bold"
+                            maxLength={3}
+                            className="inp w-16 text-center font-bold"
+                            aria-label={`Grade ${index + 1}`}
                           />
-
+                        </td>
+                        <td>
                           <input
-                            name="minPct"
+                            name={`minPct_${index}`}
                             type="number"
+                            min="0"
+                            max="100"
                             defaultValue={g.minPct}
-                            className="inp w-16 text-center"
+                            className="inp w-20 text-center"
+                            aria-label={`Minimum percent for ${g.grade}`}
                           />
-
+                        </td>
+                        <td>
                           <input
-                            name="maxPct"
+                            name={`maxPct_${index}`}
                             type="number"
+                            min="0"
+                            max="100"
                             defaultValue={g.maxPct}
-                            className="inp w-16 text-center"
+                            className="inp w-20 text-center"
+                            aria-label={`Maximum percent for ${g.grade}`}
                           />
-
+                        </td>
+                        <td>
                           <input
-                            name="points10"
+                            name={`points10_${index}`}
                             type="number"
                             step="1"
                             min="0"
                             max="40"
                             defaultValue={g.points10}
-                            className="inp w-16 text-center"
+                            className="inp w-20 text-center"
                             title="Grade point × 10"
+                            aria-label={`Grade points for ${g.grade}`}
                           />
-
+                        </td>
+                        <td className="text-center">
                           <input
                             type="checkbox"
-                            name="isFail"
+                            name={`isFail_${index}`}
                             defaultChecked={g.isFail}
                             className="accent-danger w-4 h-4"
-                            title="Failing grade"
+                            aria-label={`${g.grade} is a failing grade`}
                           />
-
-                          <button
-                            className="btn-ghost btn-sm ml-1"
-                            title="Save row"
-                          >
-                            <Icon name="check" className="w-3.5 h-3.5" />
-                          </button>
-                        </form>
-                      </td>
-
-                      <td
-                        colSpan={5}
-                        className="text-[10px] text-muted -mt-1.5"
-                      >
-                        {g.isFail
-                          ? "Below this band students fail the subject."
-                          : `Grade point ${(g.points10 / 10).toFixed(1)} of 4.0`}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-5 py-3.5">
+                <p className="text-[11px] text-muted">
+                  Fail bands must have 0 grade points. Existing stored marks are not changed.
+                </p>
+                <button className="btn-primary" type="submit">
+                  <Icon name="check" className="w-4 h-4" /> Save grading scale
+                </button>
+              </div>
+            </form>
           </div>
 
           <div className="card p-5">

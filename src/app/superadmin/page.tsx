@@ -40,7 +40,7 @@ export default async function SuperAdminOverview() {
           (select count(*) from users where role = 'teacher')::int as teachers,
           (select count(*) from users where role = 'student')::int as students,
           (select count(*) from users where role = 'parent')::int as parents,
-          (select count(*) from students)::int as student_records,
+          (select count(*) from students where deleted_at is null)::int as student_records,
           (select count(*) from teachers)::int as teacher_records,
           (select count(*) from audit_logs where created_at >= now() - interval '7 days')::int as activity_7d,
           (select count(*) from sessions where expires_at > now())::int as active_sessions
@@ -126,7 +126,7 @@ export default async function SuperAdminOverview() {
           <Icon name="users" className="w-4 h-4" /> People
         </div>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <Stat label="Students" value={number(counts.student_records)} sub="Across the current school" icon="cap" />
+          <Stat label="Students" value={number(counts.student_records)} sub="Active records across all schools" icon="cap" />
           <Stat label="Teachers" value={number(counts.teacher_records)} sub="Staff records" icon="users" tone="blue" />
           <Stat label="School administrators" value={number(counts.admins)} sub="Admin role accounts" icon="shield" />
           <Stat label="Total platform users" value={number(counts.total_users)} sub="All roles" icon="database" tone="amber" />

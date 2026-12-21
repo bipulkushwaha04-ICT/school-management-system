@@ -35,6 +35,15 @@ const FORMAT_TO_MIME: Record<LogoFormat, string> = {
 const UUID_PNG_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png$/;
 
+const UUID_PNG_PATTERN =
+  "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.png";
+const LOCAL_LOGO_RE = new RegExp(`^/api/school-logo/(\\d+)/${UUID_PNG_PATTERN}$`);
+const STATIC_LOGO_RE = /^\/images\/[A-Za-z0-9._-]+\.(?:png|jpe?g|webp)$/i;
+const BLOB_LOGO_RE = new RegExp(
+  `^https://[a-z0-9-]+\\.public\\.blob\\.vercel-storage\\.com/school-logos/school-(\\d+)/${UUID_PNG_PATTERN}$`,
+  "i",
+);
+
 export function logoFormatFromExtension(ext: string): LogoFormat | null {
   return EXT_TO_FORMAT[ext.trim().toLowerCase()] ?? null;
 }
@@ -78,29 +87,52 @@ export function validateLogoFileBasics(file: {
 }
 
 /**
- * Only render logo URLs that are site-relative or HTTPS. Blocks javascript:,
- * data: and protocol-relative values from ever reaching an <img> tag.
+ * Only render logo URLs that are managed school-logo assets or local static
+ * images. Blocks arbitrary HTTPS pages (e.g. social-media share links),
+ * javascript:, data: and protocol-relative values from reaching an <img>.
+ * Pass allowBlobPreview for the local object-URL preview in the uploader.
  */
-export function safeSchoolLogoUrl(raw: string | null | undefined): string | null {
+export function safeSchoolLogoUrl(
+  raw: string | null | undefined,
+  options?: { allowBlobPreview?: boolean },
+): string | null {
   if (!raw) return null;
   const value = raw.trim();
   if (!value || value.length > 2048) return null;
   if (/[\u0000-\u001f\u007f\s"'<>]/.test(value)) return null;
 
-  if (value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\")) {
+  if (options?.allowBlobPreview && /^blob:https?:\/\/[^\s]+$/i.test(value)) {
     return value;
   }
 
-  if (/^https:\/\//i.test(value)) {
-    try {
-      const parsed = new URL(value);
-      return parsed.protocol === "https:" ? parsed.href : null;
-    } catch {
-      return null;
-    }
+  if (
+    LOCAL_LOGO_RE.test(value) ||
+    STATIC_LOGO_RE.test(value) ||
+    BLOB_LOGO_RE.test(value)
+  ) {
+    return value;
   }
 
   return null;
+}
+
+/** Stricter server-side check: the managed logo must belong to this school. */
+export function isAllowedSchoolLogoUrl(
+  raw: string | null | undefined,
+  schoolId: number,
+): boolean {
+  if (!raw || !Number.isSafeInteger(schoolId) || schoolId <= 0) return false;
+  const value = raw.trim();
+  if (!value || value.length > 2048) return false;
+  if (STATIC_LOGO_RE.test(value)) return true;
+
+  const local = LOCAL_LOGO_RE.exec(value);
+  if (local) return Number(local[1]) === schoolId;
+
+  const blob = BLOB_LOGO_RE.exec(value);
+  if (blob) return Number(blob[1]) === schoolId;
+
+  return false;
 }
 
 /** Filename for a locally stored logo served by /api/school-logo/[schoolId]/[file]. */

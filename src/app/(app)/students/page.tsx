@@ -8,6 +8,7 @@ import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
 import { PageHead, Badge, FormModal, ModalCancel, Field, ConfirmButton, Icon, Empty } from "@/components/ui";
 import { todayStr, getSchool } from "@/lib/grading";
+import { dateYearsBefore, isValidDateString } from "@/lib/date-validation";
 
 export const dynamic = "force-dynamic";
 
@@ -162,8 +163,31 @@ export async function saveStudent(formData: FormData) {
   // Prepare student personal information.
   const dob = s(formData.get("dob"));
   const admissionDate = s(formData.get("admissionDate"));
-  if (!validDateValue(dob)) await flashTo("/students", "Enter a valid date of birth.", true);
-  if (!validDateValue(admissionDate)) await flashTo("/students", "Enter a valid admission date.", true);
+  if (dob !== null && !isValidDateString(dob)) {
+    await flashTo("/students", "Enter a valid date of birth (YYYY-MM-DD).", true);
+    return;
+  }
+  if (admissionDate !== null && !isValidDateString(admissionDate)) {
+    await flashTo("/students", "Enter a valid admission date (YYYY-MM-DD).", true);
+    return;
+  }
+  const today = todayStr();
+  if (dob !== null && dob > today) {
+    await flashTo("/students", "Date of birth cannot be in the future.", true);
+    return;
+  }
+  if (dob !== null && dob < dateYearsBefore(today, 120)) {
+    await flashTo("/students", "Enter a realistic date of birth (within the last 120 years).", true);
+    return;
+  }
+  if (admissionDate !== null && admissionDate > today) {
+    await flashTo("/students", "Admission date cannot be in the future.", true);
+    return;
+  }
+  if (dob !== null && admissionDate !== null && dob > admissionDate) {
+    await flashTo("/students", "Date of birth must be on or before the admission date.", true);
+    return;
+  }
   const data = {
     name,
     admissionNo,
@@ -280,9 +304,6 @@ function n(v: FormDataEntryValue | null) {
   if (str === "") return null;
   const num = Number(str);
   return Number.isFinite(num) ? num : Number.NaN;
-}
-function validDateValue(value: string | null) {
-  return value === null || (/^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(new Date(`${value}T00:00:00`).getTime()));
 }
 
 /* ----------------------------------- Page ----------------------------------- */
@@ -505,7 +526,7 @@ export function StudentForm({
         <input name="admissionNo" defaultValue={student?.admissionNo ?? ""} required className="inp font-mono" />
       </Field>
       <Field label="Date of birth">
-        <input name="dob" type="date" defaultValue={student?.dob ?? ""} className="inp" />
+        <input name="dob" type="date" max={todayStr()} defaultValue={student?.dob ?? ""} className="inp" />
       </Field>
       <Field label="Gender">
         <select name="gender" defaultValue={student?.gender ?? ""} className="inp">
@@ -527,7 +548,7 @@ export function StudentForm({
         <input name="rollNo" type="number" min="1" defaultValue={rollNo ?? ""} className="inp" />
       </Field>
       <Field label="Admission date">
-        <input name="admissionDate" type="date" defaultValue={admissionDate ?? student?.admissionDate ?? todayStr()} className="inp" />
+        <input name="admissionDate" type="date" max={todayStr()} defaultValue={admissionDate ?? student?.admissionDate ?? todayStr()} className="inp" />
       </Field>
       <Field label="Blood group">
         <select name="bloodGroup" defaultValue={student?.bloodGroup ?? ""} className="inp">

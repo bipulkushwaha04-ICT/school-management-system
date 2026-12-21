@@ -27,18 +27,27 @@ test("validateLogoFileBasics enforces size and format hints", () => {
   assert.match(validateLogoFileBasics({ name: "logo.png", type: "application/pdf", size: 100 }) ?? "", /Unsupported image type/i);
 });
 
-test("safeSchoolLogoUrl blocks active and protocol-relative URLs", () => {
-  assert.equal(safeSchoolLogoUrl("/api/school-logo/1/logo.png"), "/api/school-logo/1/logo.png");
-  assert.equal(
-    safeSchoolLogoUrl(`https://abc.public.blob.vercel-storage.com/school-logos/school-1/${UUID}.png`),
-    `https://abc.public.blob.vercel-storage.com/school-logos/school-1/${UUID}.png`,
-  );
+test("safeSchoolLogoUrl allows only managed/static logos and blocks external pages", () => {
+  const local = `/api/school-logo/1/${UUID}.png`;
+  assert.equal(safeSchoolLogoUrl(local), local);
+  const blob = `https://abc.public.blob.vercel-storage.com/school-logos/school-1/${UUID}.png`;
+  assert.equal(safeSchoolLogoUrl(blob), blob);
+  assert.equal(safeSchoolLogoUrl("/images/emblem.png"), "/images/emblem.png");
+  assert.equal(safeSchoolLogoUrl("https://www.facebook.com/share/1CcKuJY8Ui/"), null);
+  assert.equal(safeSchoolLogoUrl("https://example.com/logo.png"), null);
+  assert.equal(safeSchoolLogoUrl("https://abc.public.blob.vercel-storage.com/other/logo.png"), null);
+  assert.equal(safeSchoolLogoUrl("/api/school-logo/1/logo.png"), null);
   assert.equal(safeSchoolLogoUrl("javascript:alert(1)"), null);
   assert.equal(safeSchoolLogoUrl("data:image/png;base64,AAAA"), null);
   assert.equal(safeSchoolLogoUrl("//evil.example/logo.png"), null);
   assert.equal(safeSchoolLogoUrl("/\\evil.example/logo.png"), null);
   assert.equal(safeSchoolLogoUrl("http://example.com/logo.png"), null);
   assert.equal(safeSchoolLogoUrl("/bad path.png"), null);
+  assert.equal(safeSchoolLogoUrl("blob:http://localhost:3000/abc"), null);
+  assert.equal(
+    safeSchoolLogoUrl("blob:http://localhost:3000/abc", { allowBlobPreview: true }),
+    "blob:http://localhost:3000/abc",
+  );
   assert.equal(safeSchoolLogoUrl(""), null);
   assert.equal(safeSchoolLogoUrl(null), null);
 });

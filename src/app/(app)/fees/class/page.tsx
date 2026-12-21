@@ -1,4 +1,4 @@
-﻿import { and, eq, inArray, isNull } from "drizzle-orm";
+﻿import { and, eq, inArray, isNull, ne } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
 import {
@@ -110,6 +110,7 @@ export default async function ClassFeeStatusPage() {
               inArray(feeInvoices.studentId, studentIds),
               inArray(feeInvoices.academicYearId, yearIds),
               eq(feeInvoices.schoolId, schoolId),
+              ne(feeInvoices.status, "void"),
             ),
           )
       : [];
@@ -124,7 +125,11 @@ export default async function ClassFeeStatusPage() {
             amountPaisa: feePayments.amountPaisa,
           })
           .from(feePayments)
-          .where(and(inArray(feePayments.invoiceId, invoiceIds), eq(feePayments.schoolId, schoolId)))
+          .where(and(
+            inArray(feePayments.invoiceId, invoiceIds),
+            eq(feePayments.schoolId, schoolId),
+            eq(feePayments.status, "completed"),
+          ))
       : [];
 
   const paidByInvoice = new Map<number, number>();

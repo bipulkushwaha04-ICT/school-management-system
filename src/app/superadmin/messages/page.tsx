@@ -2,6 +2,7 @@ import { desc } from "drizzle-orm";
 import { db } from "@/db";
 import { contactInquiries } from "@/db/schema";
 import { setInquiryStatus } from "@/actions/contact";
+import { redactCredentials } from "@/lib/contact-safety";
 import { Badge, Empty, Icon, PageHead } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
@@ -44,7 +45,9 @@ export default async function PlatformMessagesPage() {
         </div>
       ) : (
         <div className="space-y-3">
-          {rows.map((row) => (
+          {rows.map((row) => {
+            const { text: displayMessage, found: credentialHidden } = redactCredentials(row.message);
+            return (
             <article key={row.id} className="card p-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -69,10 +72,16 @@ export default async function PlatformMessagesPage() {
                 </form>
               </div>
               <p className="mt-4 whitespace-pre-line rounded-[10px] bg-paper px-4 py-3 text-sm leading-7 text-inksoft">
-                {row.message}
+                {displayMessage}
               </p>
+              {credentialHidden && (
+                <p className="mt-2 text-xs font-semibold text-danger">
+                  Credential-like text was hidden for safety. If a real password was shared, ask the sender to rotate it.
+                </p>
+              )}
             </article>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

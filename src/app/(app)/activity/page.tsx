@@ -1,5 +1,6 @@
-import { desc } from "drizzle-orm";
-import { and, eq } from "drizzle-orm";
+import Link from "next/link";
+import { desc, eq, sql } from "drizzle-orm";
+import { and } from "drizzle-orm";
 import { db } from "@/db";
 import { auditLogs, users } from "@/db/schema";
 import { requireRole } from "@/lib/auth";
@@ -8,6 +9,8 @@ import { currentSchoolId } from "@/lib/tenant";
 import { PageHead, Icon, Empty, Avatar } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
+
+const PAGE_SIZE = 50;
 
 const iconFor = (action: string) => {
   const a = action.toLowerCase();
@@ -23,28 +26,49 @@ const iconFor = (action: string) => {
   return "activity";
 };
 
-export default async function ActivityPage() {
+export default async function ActivityPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   await requireRole("admin");
   const schoolId = await currentSchoolId();
-  const rows = await db
-    .select({
-      id: auditLogs.id,
-      action: auditLogs.action,
-      entity: auditLogs.entity,
-      details: auditLogs.details,
-      at: auditLogs.createdAt,
-      name: users.name,
-      userId: auditLogs.userId,
-    })
-    .from(auditLogs)
-    .leftJoin(users, and(eq(users.id, auditLogs.userId), eq(users.schoolId, schoolId)))
-    .where(eq(auditLogs.schoolId, schoolId))
-    .orderBy(desc(auditLogs.createdAt))
-    .limit(120);
+  const sp = await searchParams;
+  const requestedPage = Number(sp.page);
+  const page = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+
+  const [countRows, rows] = await Promise.all([
+    db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(auditLogs)
+      .where(eq(auditLogs.schoolId, schoolId)),
+    db
+      .select({
+        id: auditLogs.id,
+        action: auditLogs.action,
+        entity: auditLogs.entity,
+        details: auditLogs.details,
+        at: auditLogs.createdAt,
+        name: users.name,
+        userId: auditLogs.userId,
+      })
+      .from(auditLogs)
+      .leftJoin(users, and(eq(users.id, auditLogs.userId), eq(users.schoolId, schoolId)))
+      .where(eq(auditLogs.schoolId, schoolId))
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(PAGE_SIZE)
+      .offset((page - 1) * PAGE_SIZE),
+  ]);
+
+  const total = countRows[0]?.c ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   return (
     <>
-      <PageHead title="Activity Log" sub="Audit trail of important administrative actions" />
+      <PageHead
+        title="Activity Log"
+        sub={`Audit trail of important administrative actions · ${total.toLocaleString("en-IN")} events`}
+      />
       <div className="card overflow-hidden">
         {rows.length === 0 ? (
           <Empty icon="activity" title="No activity yet" sub="Actions such as admissions, mark entry and publishing will be recorded here." />
@@ -69,6 +93,27 @@ export default async function ActivityPage() {
           </div>
         )}
       </div>
+      {totalPages > 1 && (
+        <nav className="mt-4 flex items-center justify-between gap-3 text-sm" aria-label="Activity pagination">
+          {page > 1 ? (
+            <Link href={`/activity?page=${page - 1}`} className="btn-ghost btn-sm">
+              ← Newer
+            </Link>
+          ) : (
+            <span />
+          )}
+          <span className="text-xs font-semibold text-muted">
+            Page {Math.min(page, totalPages)} of {totalPages}
+          </span>
+          {page < totalPages ? (
+            <Link href={`/activity?page=${page + 1}`} className="btn-ghost btn-sm">
+              Older →
+            </Link>
+          ) : (
+            <span />
+          )}
+        </nav>
+      )}
     </>
   );
 }

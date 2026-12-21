@@ -37,14 +37,63 @@ export async function setExamStatus(formData: FormData) {
       .where(and(eq(examSubjects.examId, id), eq(examSubjects.schoolId, schoolId)));
     if (configured.c === 0) {
       await flashTo(`/results?exam=${id}`, "Cannot publish: configure at least one subject and enter its marks first.", true);
+      return;
     }
-    // warn if marks are incomplete anywhere
-    const missing = await db
-      .select({ c: sql<number>`count(*)::int` })
-      .from(examSubjects)
-      .where(and(eq(examSubjects.examId, id), sql`${examSubjects.id} not in (select m.exam_subject_id from marks m where m.school_id = ${schoolId})`, eq(examSubjects.schoolId, schoolId)));
-    if (missing[0].c > 0) {
-      await flashTo(`/results?exam=${id}`, `Cannot publish: ${missing[0].c} subject group(s) have no marks entered at all. Enter marks first.`, true);
+
+    // Only subject groups with at least one eligible student in this exam's
+    // academic year need marks. Empty classes are skipped instead of blocking
+    // publication forever; populated groups must have a mark row per student.
+    const groupsResult = await db.execute(sql`
+      select
+        es.id as exam_subject_id,
+        c.name as class_name,
+        sub.name as subject_name,
+        count(distinct e.student_id) filter (where st.id is not null)::int as eligible,
+        count(distinct m.student_id) filter (where st.id is not null)::int as marked
+      from exam_subjects es
+      join examinations ex on ex.id = es.exam_id and ex.school_id = es.school_id
+      join classes c on c.id = es.class_id and c.school_id = es.school_id
+      join subjects sub on sub.id = es.subject_id and sub.school_id = es.school_id
+      left join enrollments e
+        on e.class_id = es.class_id
+        and e.school_id = es.school_id
+        and e.academic_year_id = ex.academic_year_id
+        and e.status in ('active', 'promoted')
+      left join students st
+        on st.id = e.student_id
+        and st.school_id = es.school_id
+        and st.deleted_at is null
+      left join marks m
+        on m.exam_subject_id = es.id
+        and m.student_id = e.student_id
+        and m.school_id = es.school_id
+        and st.id is not null
+      where es.exam_id = ${id} and es.school_id = ${schoolId}
+      group by es.id, c.name, sub.name
+      order by c.name, sub.name
+    `);
+    const rawGroups = groupsResult as unknown as {
+      rows?: { class_name: string; subject_name: string; eligible: number | string; marked: number | string }[];
+    };
+    const groups = Array.isArray(groupsResult)
+      ? (groupsResult as unknown as { class_name: string; subject_name: string; eligible: number | string; marked: number | string }[])
+      : (rawGroups.rows ?? []);
+    const blockers = groups.filter(
+      (group) => Number(group.eligible) > 0 && Number(group.marked) < Number(group.eligible),
+    );
+    if (blockers.length > 0) {
+      const detail = blockers
+        .slice(0, 3)
+        .map(
+          (group) =>
+            `${group.class_name} · ${group.subject_name} (${Number(group.eligible) - Number(group.marked)} student${Number(group.eligible) - Number(group.marked) === 1 ? "" : "s"} missing)`,
+        )
+        .join(", ");
+      await flashTo(
+        `/results?exam=${id}`,
+        `Cannot publish: incomplete marks in ${detail}${blockers.length > 3 ? ` and ${blockers.length - 3} more group(s)` : ""}. Enter the missing marks first.`,
+        true,
+      );
       return;
     }
   }
@@ -264,11 +313,13 @@ async function MyResults({ studentId, userId, initialStudent, schoolId }: { stud
       .innerJoin(academicYears, eq(academicYears.id, examinations.academicYearId))
       .where(and(eq(examinations.status, "published"), eq(examinations.schoolId, schoolId), sql`${examinations.id} in (select exam_id from exam_subjects where class_id = ${enr.classId} and school_id = ${schoolId})`))
       .orderBy(desc(examinations.endDate));
-    for (const e of exams) {
-      const res = await computeClassResults(e.id, enr.classId, scale, schoolId);
-      const mine = res.find((r) => r.studentId === effStudent);
+    const examResults = await Promise.all(
+      exams.map((e) => computeClassResults(e.id, enr.classId, scale, schoolId)),
+    );
+    exams.forEach((e, index) => {
+      const mine = examResults[index].find((r) => r.studentId === effStudent);
       if (mine) list.push({ exam: e, gpa: mine.gpaDisplay, pct: mine.pct, result: mine.result });
-    }
+    });
   }
 
   return (

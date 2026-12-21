@@ -49,20 +49,29 @@ async function AdminDash({ today }: { today: string }) {
   const [
     studentCount,
     teacherCount,
-    classCount,
+    classesList,
     todayAtt,
     upcoming,
     recentNotices,
     recentActivity,
     last7,
     scale,
+    latestPublished,
   ] = await Promise.all([
     db.select({ c: sql<number>`count(*)::int` }).from(students).where(and(sql`${students.deletedAt} is null`, eq(students.schoolId, schoolId))),
     db.select({ c: sql<number>`count(*)::int` }).from(teachers).where(and(eq(teachers.status, "active"), eq(teachers.schoolId, schoolId))),
-    db.select({ c: sql<number>`count(*)::int` }).from(classes).where(eq(classes.schoolId, schoolId)),
+    db.select().from(classes).where(eq(classes.schoolId, schoolId)).orderBy(classes.sortOrder),
     db
       .select({ status: attendance.status, c: sql<number>`count(*)::int` })
       .from(attendance)
+      .innerJoin(
+        students,
+        and(
+          eq(students.id, attendance.studentId),
+          eq(students.schoolId, schoolId),
+          isNull(students.deletedAt),
+        ),
+      )
       .where(and(eq(attendance.attDate, today), eq(attendance.schoolId, schoolId)))
       .groupBy(attendance.status),
     db
@@ -75,27 +84,35 @@ async function AdminDash({ today }: { today: string }) {
     db.select({ action: auditLogs.action, entity: auditLogs.entity, user: users.name, at: auditLogs.createdAt }).from(auditLogs).leftJoin(users, and(eq(users.id, auditLogs.userId), eq(users.schoolId, schoolId))).where(eq(auditLogs.schoolId, schoolId)).orderBy(desc(auditLogs.createdAt)).limit(6),
     db.select().from(examinations).where(and(sql`${examinations.endDate} <= ${today} and ${examinations.status} != 'published'`, eq(examinations.schoolId, schoolId))).orderBy(desc(examinations.endDate)).limit(3),
     getScale(schoolId),
+    db
+      .select()
+      .from(examinations)
+      .where(
+        and(
+          eq(examinations.status, "published"),
+          eq(examinations.schoolId, schoolId),
+          activeYear ? eq(examinations.academicYearId, activeYear.id) : sql`true`,
+        ),
+      )
+      .orderBy(desc(examinations.endDate))
+      .limit(1),
   ]);
 
   const present = (todayAtt.find((r) => r.status === "P")?.c ?? 0) + (todayAtt.find((r) => r.status === "L")?.c ?? 0);
   const absent = todayAtt.find((r) => r.status === "A")?.c ?? 0;
   const totalMarked = todayAtt.reduce((a, r) => a + r.c, 0);
   const pct = totalMarked === 0 ? 0 : Math.round((present / totalMarked) * 100);
-
-  const latestPublished = await db
-    .select()
-    .from(examinations)
-    .where(and(eq(examinations.status, "published"), eq(examinations.schoolId, schoolId), activeYear ? eq(examinations.academicYearId, activeYear.id) : sql`true`))
-    .orderBy(desc(examinations.endDate))
-    .limit(1);
+  const classCount = classesList.length;
 
   let latestSummary: { cls: string; pct: number; gpa: number; count: number }[] = [];
   if (latestPublished[0]) {
-    const clsList = await db.select().from(classes).where(eq(classes.schoolId, schoolId)).orderBy(classes.sortOrder);
+    const targetClasses = classesList.slice(-6);
+    const classResults = await Promise.all(
+      targetClasses.map((c) => computeClassResults(latestPublished[0].id, c.id, scale, schoolId)),
+    );
     const rows: { cls: string; pct: number; gpa: number; count: number }[] = [];
-    for (const c of clsList.slice(-6)) {
-      const res = await computeClassResults(latestPublished[0].id, c.id, scale, schoolId);
-      const done = res.filter((r) => r.totalObtained != null);
+    targetClasses.forEach((c, index) => {
+      const done = classResults[index].filter((r) => r.totalObtained != null);
       if (done.length > 0) {
         rows.push({
           cls: c.name,
@@ -104,7 +121,7 @@ async function AdminDash({ today }: { today: string }) {
           count: done.length,
         });
       }
-    }
+    });
     latestSummary = rows.slice(-6);
   }
 
@@ -114,7 +131,7 @@ async function AdminDash({ today }: { today: string }) {
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5">
         <Stat label="Total Students" value={studentCount[0].c} sub="All records on file" icon="cap" tone="green" />
         <Stat label="Teachers & Staff" value={teacherCount[0].c} sub="Active" icon="users" tone="blue" />
-        <Stat label="Classes" value={classCount[0].c} sub="ECD – Grade 10" icon="book" tone="amber" />
+        <Stat label="Classes" value={classCount} sub="ECD – Grade 10" icon="book" tone="amber" />
         <Stat label="Today's Attendance" value={totalMarked === 0 ? "Not marked" : `${pct}%`} sub={totalMarked === 0 ? "No attendance yet today" : `${present} present · ${absent} absent`} icon="clipboard" tone={pct >= minAttendance ? "green" : "red"} />
       </div>
 

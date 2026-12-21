@@ -57,7 +57,7 @@ export async function submitMarks(formData: FormData) {
   const theoryFull = sub.exam.fullMarks - sub.exam.practicalMarks;
   const practicalFull = sub.exam.practicalMarks;
 
-  const back = `/marks?exam=${sub.e.id}&examSubjectId=${examSubjectId}`;
+  const back = `/marks?exam=${sub.e.id}&classId=${sub.exam.classId}&examSubjectId=${examSubjectId}`;
   const parseMark = (raw: FormDataEntryValue | null): number | null | typeof NaN => {
     const text = raw == null ? "" : String(raw).trim();
     if (text === "") return null;
@@ -225,9 +225,16 @@ export default async function MarksPage({ searchParams }: { searchParams: Promis
     }
   }
 
+  const requestedClassId = sp.classId ? Number(sp.classId) : null;
   const requestedSubId = sp.examSubjectId ? Number(sp.examSubjectId) : null;
-  const selSubId = subRows.some((s) => s.id === requestedSubId) ? requestedSubId : subRows[0]?.id ?? null;
-  const selSub = subRows.find((s) => s.id === selSubId);
+  const requestedClassRows =
+    requestedClassId && Number.isInteger(requestedClassId)
+      ? subRows.filter((s) => s.classId === requestedClassId)
+      : [];
+  const selectableRows = requestedClassRows.length > 0 ? requestedClassRows : subRows;
+  const selSub =
+    selectableRows.find((s) => s.id === requestedSubId) ?? selectableRows[0] ?? null;
+  const selSubId = selSub?.id ?? null;
 
   let roster: { student: any; rollNo: number | null }[] = [];
   let existing: Record<number, { theory: number; practical: number }> = {};
@@ -264,10 +271,12 @@ export default async function MarksPage({ searchParams }: { searchParams: Promis
       <PageHead title="Mark Entry" sub="Enter theory and practical marks — validated against full marks" />
 
       <MarksSelection
+        key={`${activeExam?.id ?? "none"}-${selSubId ?? "none"}`}
         exams={exams}
         rows={subRows}
         activeExamId={activeExam?.id ?? null}
         selectedSubjectId={selSubId}
+        selectedClassId={selSub?.classId ?? null}
       />
 
       {!activeExam ? (

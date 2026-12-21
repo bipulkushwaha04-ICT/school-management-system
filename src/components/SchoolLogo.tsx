@@ -15,6 +15,7 @@ export function SchoolLogo({
   variant = "light",
   rounded = "rounded-[10px]",
   className = "",
+  allowBlobPreview = false,
 }: {
   logoUrl?: string | null;
   schoolName?: string;
@@ -22,8 +23,9 @@ export function SchoolLogo({
   variant?: "light" | "dark";
   rounded?: string;
   className?: string;
+  allowBlobPreview?: boolean;
 }) {
-  const src = safeSchoolLogoUrl(logoUrl);
+  const src = safeSchoolLogoUrl(logoUrl, { allowBlobPreview });
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const showImage = Boolean(src) && failedSrc !== src;
 

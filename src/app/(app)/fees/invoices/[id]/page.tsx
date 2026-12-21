@@ -89,8 +89,10 @@ export default async function InvoicePrintPage({
     ? await db.select().from(classes).where(and(eq(classes.id, enrollment[0].classId), eq(classes.schoolId, schoolId))).limit(1)
     : [];
 
-  const paid = payments.reduce((sum, payment) => sum + payment.amountPaisa, 0);
-  const balance = Math.max(0, invoice.totalPaisa - paid);
+  const paid = payments
+    .filter((payment) => payment.status === "completed")
+    .reduce((sum, payment) => sum + payment.amountPaisa, 0);
+  const balance = invoice.status === "void" ? 0 : Math.max(0, invoice.totalPaisa - paid);
 
   return (
     <main className="mx-auto max-w-4xl p-4 sm:p-8">
@@ -139,9 +141,16 @@ export default async function InvoicePrintPage({
           <div>
             <p><strong>Academic Year:</strong> {year[0]?.name ?? "—"}</p>
             <p><strong>Class:</strong> {classRow[0]?.name ?? "—"}</p>
-            <p><strong>Status:</strong> {balance <= 0 ? "Paid" : paid > 0 ? "Partially Paid" : invoice.status}</p>
+            <p><strong>Status:</strong> {invoice.status === "void" ? "Voided" : balance <= 0 ? "Paid" : paid > 0 ? "Partially Paid" : invoice.status}</p>
           </div>
         </div>
+
+        {invoice.status === "void" && (
+          <div className="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
+            <strong>VOIDED INVOICE.</strong> This invoice is not payable.
+            {invoice.voidReason ? ` Reason: ${invoice.voidReason}` : ""}
+          </div>
+        )}
 
         <div className="py-5">
           <h3 className="mb-3 font-bold">Student Information</h3>
