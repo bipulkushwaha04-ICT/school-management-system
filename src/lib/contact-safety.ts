@@ -1,6 +1,6 @@
 /**
  * Detects and redacts obvious credentials shared in free-text contact
- * messages (e.g. "Password :- Sarlahi@123", "token=abc").
+ * messages (e.g. "Password :- ExamplePass123", "token=abc").
  * This is a defence-in-depth layer; users are also warned not to send
  * passwords, and any real password that was disclosed should still be rotated.
  */

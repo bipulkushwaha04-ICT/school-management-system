@@ -60,11 +60,11 @@ test("money parser handles decimals, bounds, negatives, zero and invalid input",
 });
 
 test("credential redaction detects and removes password-like secrets", () => {
-  const sample = "bipulkushwaha04@gmail.com\r\nPassword :- Sarlahi@123";
+  const sample = "bipulkushwaha04@gmail.com\r\nPassword :- ExamplePass123";
   assert.equal(containsCredentialPattern(sample), true);
   const redacted = redactCredentials(sample);
   assert.equal(redacted.found, true);
-  assert.equal(redacted.text.includes("Sarlahi@123"), false);
+  assert.equal(redacted.text.includes("ExamplePass123"), false);
   assert.match(redacted.text, /Password :- \[REDACTED\]/);
 
   const token = redactCredentials("token=abc.def.ghi\nplease help");
