@@ -1,5 +1,5 @@
-﻿import Image from "next/image";
 import { and, eq } from "drizzle-orm";
+import { SchoolLogo } from "@/components/SchoolLogo";
 import { notFound } from "next/navigation";
 import { db } from "@/db";
 import {
@@ -121,9 +121,11 @@ export default async function ReceiptPrintPage({
             <p className="text-sm">{school.email}</p>
             <p className="text-sm">{school.website}</p>
           </div>
-          {school.logoUrl && (
-            <Image src={school.logoUrl} alt="School logo" width={80} height={80} unoptimized className="h-20 w-20 object-contain" />
-          )}
+          <SchoolLogo
+            logoUrl={school.logoUrl}
+            schoolName={school.name}
+            size={80}
+          />
         </header>
 
         <div className="py-6 text-center">

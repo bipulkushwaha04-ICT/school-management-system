@@ -43,7 +43,6 @@ function SchoolFields({ school }: { school?: typeof schools.$inferSelect }) {
       <Field label="Contact email"><input name="contactEmail" type="email" defaultValue={school?.contactEmail ?? ""} className="inp" /></Field>
       <Field label="Phone"><input name="phone" defaultValue={school?.phone ?? ""} className="inp" /></Field>
       <Field label="Principal name"><input name="principalName" defaultValue={school?.principalName ?? ""} className="inp" /></Field>
-      <Field label="Logo URL" className="sm:col-span-2"><input name="logoUrl" defaultValue={school?.logoUrl ?? ""} className="inp" placeholder="/images/emblem.png" /></Field>
     </div>
   );
 }

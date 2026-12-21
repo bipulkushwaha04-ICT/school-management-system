@@ -1,11 +1,11 @@
 
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { Icon, Avatar } from "@/components/ui";
+import { SchoolLogo } from "@/components/SchoolLogo";
 import { logout } from "@/actions/auth";
 
 export type NavItem = {
@@ -97,13 +97,11 @@ export default function Sidebar({
       href="/dashboard"
       className="flex items-center gap-2.5 px-4 py-4 border-b border-white/10"
     >
-      <Image
-        src={school.logoUrl || "/images/emblem.png"}
-        alt="School logo"
-        width={36}
-        height={36}
-        unoptimized
-        className="w-9 h-9 rounded-full bg-white object-contain shrink-0"
+      <SchoolLogo
+        logoUrl={school.logoUrl}
+        schoolName={school.name}
+        size={36}
+        variant="dark"
       />
 
       <div className="min-w-0">
@@ -158,13 +156,11 @@ export default function Sidebar({
       {/* Mobile top bar */}
       <div className="lg:hidden sticky top-0 z-40 bg-forest-deep text-white flex items-center justify-between px-4 py-3 no-print">
         <div className="flex items-center gap-2.5 min-w-0">
-          <Image
-            src={school.logoUrl || "/images/emblem.png"}
-            alt="School logo"
-            width={32}
-            height={32}
-            unoptimized
-            className="w-8 h-8 rounded-full bg-white object-contain"
+          <SchoolLogo
+            logoUrl={school.logoUrl}
+            schoolName={school.name}
+            size={32}
+            variant="dark"
           />
 
           <div className="min-w-0">

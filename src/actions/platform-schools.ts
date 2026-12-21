@@ -78,7 +78,6 @@ export async function createSchool(formData: FormData) {
       contactEmail: text(formData.get("contactEmail")),
       phone: text(formData.get("phone")),
       principalName: text(formData.get("principalName")),
-      logoUrl: text(formData.get("logoUrl")),
       status: "inactive",
       approvalStatus: "pending",
     })
@@ -121,7 +120,6 @@ export async function updateSchool(formData: FormData) {
       contactEmail: text(formData.get("contactEmail")),
       phone: text(formData.get("phone")),
       principalName: text(formData.get("principalName")),
-      logoUrl: text(formData.get("logoUrl")),
       updatedAt: new Date(),
     })
     .where(eq(schools.id, id));

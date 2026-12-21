@@ -1,5 +1,6 @@
 
 import Sidebar, { NavItem } from "@/components/Sidebar";
+import { SchoolLogo } from "@/components/SchoolLogo";
 import { Flash } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { isPlatformAdminUser } from "@/lib/platform-identity";
@@ -95,6 +96,24 @@ export default async function AppLayout({
     <div className="flex min-h-screen flex-col lg:flex-row bg-paper">
       <Sidebar items={items} user={user} school={school} />
       <div className="flex-1 min-w-0 paper-bg">
+        <header className="no-print sticky top-0 z-30 hidden h-14 items-center gap-3 border-b border-line bg-surface/90 px-8 backdrop-blur lg:flex">
+          <SchoolLogo
+            logoUrl={school.logoUrl}
+            schoolName={school.name}
+            size={28}
+          />
+          <div className="min-w-0">
+            <div className="truncate text-[13px] font-bold leading-tight text-ink">
+              {school.name}
+            </div>
+            <div className="text-[10.5px] leading-tight text-muted">
+              School workspace
+            </div>
+          </div>
+          <div className="ml-auto text-[11px] font-semibold tracking-wide text-muted">
+            SikhyaSetu
+          </div>
+        </header>
         <main id="main-content" className="px-4 sm:px-6 lg:px-8 py-6 lg:py-8 max-w-[1400px]">
           {children}
         </main>

@@ -7,7 +7,7 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "node --conditions=react-server --import tsx --test tests/grading.test.ts tests/auth.test.ts tests/csv.test.ts tests/security.test.ts",
+    "test": "node --conditions=react-server --import tsx --test tests/grading.test.ts tests/auth.test.ts tests/csv.test.ts tests/security.test.ts tests/logo.test.ts",
     "check:superadmin": "node scripts/check-superadmin.mjs"
   },
   "dependencies": {
@@ -20,6 +20,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-server-dom-webpack": "^19.3.1",
+    "sharp": "^0.35.6",
     "tsx": "^4.23.15"
   },
   "devDependencies": {

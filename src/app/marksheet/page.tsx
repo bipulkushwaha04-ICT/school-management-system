@@ -1,5 +1,5 @@
-import Image from "next/image";
 import PrintButton from "@/components/print-button";
+import { SchoolLogo } from "@/components/SchoolLogo";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { eq, and, sql, inArray, isNull, or } from "drizzle-orm";
@@ -171,7 +171,6 @@ export default async function MarksheetPage({
     .limit(1);
 
   const principalName = school.principalName;
-  const logoUrl = school.logoUrl || "/images/emblem.png";
 
   const rows = resultRow?.rows ?? [];
 
@@ -434,13 +433,12 @@ export default async function MarksheetPage({
         {/* School heading */}
         <header className="border-b-4 border-forest bg-white px-5 py-5 sm:px-8">
           <div className="flex items-center gap-4">
-            <Image
-              src={logoUrl}
-              alt="School logo"
-              width={78}
-              height={78}
-              unoptimized
-              className="h-[70px] w-[70px] shrink-0 rounded-full border border-line bg-white object-contain p-1"
+            <SchoolLogo
+              logoUrl={school.logoUrl}
+              schoolName={school.name}
+              size={70}
+              rounded="rounded-full"
+              className="p-1"
             />
 
             <div className="min-w-0 flex-1 text-center">

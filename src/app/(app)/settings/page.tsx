@@ -1,5 +1,4 @@
 
-import Image from "next/image";
 import { and, eq, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { settings as settingsTable, gradingScale, schools } from "@/db/schema";
@@ -9,6 +8,7 @@ import { DEFAULT_SCALE, getSchool, settingKey } from "@/lib/grading";
 import { currentSchoolId } from "@/lib/tenant";
 import { PageHead, Icon, Field, Badge } from "@/components/ui";
 import { RestoreForm } from "./RestoreForm";
+import { LogoManager } from "./LogoManager";
 
 export const dynamic = "force-dynamic";
 
@@ -31,7 +31,6 @@ export async function saveSchoolSettings(formData: FormData) {
   const read = (name: string) => String(formData.get(name) ?? "").trim().slice(0, MAX_TEXT);
   const name = read("name");
   const email = read("email");
-  const logoUrl = read("logoUrl");
   const minAttendanceRaw = read("minAttendance");
   const minAttendance = minAttendanceRaw === "" ? null : Number(minAttendanceRaw);
 
@@ -40,9 +39,6 @@ export async function saveSchoolSettings(formData: FormData) {
   }
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     await flashTo("/settings", "Enter a valid school email address.", true);
-  }
-  if (logoUrl && !(logoUrl.startsWith("/") && !logoUrl.startsWith("//")) && !/^https:\/\//i.test(logoUrl)) {
-    await flashTo("/settings", "Logo URL must be a site path like /images/logo.png or an https:// link.", true);
   }
   if (minAttendance !== null && (!Number.isFinite(minAttendance) || minAttendance < 0 || minAttendance > 100)) {
     await flashTo("/settings", "Minimum attendance must be between 0 and 100.", true);
@@ -55,7 +51,6 @@ export async function saveSchoolSettings(formData: FormData) {
     ["school_contact", read("contact")],
     ["school_email", email],
     ["school_website", read("website")],
-    ["school_logo", logoUrl],
     ["principal_name", read("principal")],
     ["min_attendance", minAttendance === null ? "" : String(minAttendance)],
   ];
@@ -73,7 +68,6 @@ export async function saveSchoolSettings(formData: FormData) {
       phone: read("contact") || null,
       contactEmail: email || null,
       principalName: read("principal") || null,
-      logoUrl: logoUrl || null,
       updatedAt: new Date(),
     })
     .where(eq(schools.id, schoolId));
@@ -175,37 +169,22 @@ export default async function SettingsPage() {
     ? savedScale
     : DEFAULT_SCALE.map((r, i) => ({ ...r, id: 0, sortOrder: i + 1 }));
 
-  const logoUrl = school.logoUrl || "/images/emblem.png";
-
   return (
     <>
       <PageHead
         title="School Settings"
-        sub="Identity, grading rules and data safety"
+        sub="School profile, logo & branding, grading rules and data safety"
       />
 
-      <div className="grid lg:grid-cols-2 gap-3.5">
-        <div className="card p-5">
+      <LogoManager schoolName={school.name} initialLogoUrl={school.logoUrl} />
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+        <div className="card p-5 min-w-0">
           <h3 className="font-bold text-sm text-ink mb-4">
             School information
           </h3>
 
           <form action={saveSchoolSettings} className="space-y-3.5">
-            <div className="flex items-center gap-4 mb-2">
-              <Image
-                src={logoUrl}
-                alt="School logo"
-                width={56}
-                height={56}
-                className="w-14 h-14 rounded-full border border-line object-contain bg-white"
-                unoptimized
-              />
-
-              <div className="text-xs text-muted leading-relaxed">
-                The logo appears in the sidebar, login screen and printed marksheets.
-              </div>
-            </div>
-
             <Field label="School name (English)">
               <input name="name" defaultValue={school.name} className="inp" />
             </Field>
@@ -262,15 +241,6 @@ export default async function SettingsPage() {
               </Field>
             </div>
 
-            <Field label="Logo URL (optional)">
-              <input
-                name="logoUrl"
-                defaultValue={school.logoUrl ?? "/images/emblem.png"}
-                className="inp"
-                placeholder="/images/emblem.png"
-              />
-            </Field>
-
             <Field label="Minimum attendance % for promotion">
               <input
                 name="minAttendance"
@@ -289,7 +259,7 @@ export default async function SettingsPage() {
           </form>
         </div>
 
-        <div className="space-y-3.5">
+        <div className="space-y-3.5 min-w-0">
           <div className="card overflow-hidden">
             <div className="px-5 pt-4 pb-2">
               <h3 className="font-bold text-sm text-ink">
