@@ -407,22 +407,22 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
       <form className="card p-3.5 mb-4 grid grid-cols-2 md:grid-cols-5 gap-2.5 no-print">
         <div className="relative col-span-2 md:col-span-2">
           <Icon name="search" className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
-          <input name="q" defaultValue={q} placeholder="Search name or admission no…" className="inp pl-9" />
+          <input name="q" defaultValue={q} placeholder="Search name or admission no…" aria-label="Search students by name or admission number" className="inp pl-9" />
         </div>
-        <select name="classId" defaultValue={classId ?? ""} className="inp">
+        <select name="classId" defaultValue={classId ?? ""} aria-label="Filter by class" className="inp">
           <option value="">All classes</option>
           {allClasses.map((c) => (
             <option key={c.id} value={c.id}>{c.name}</option>
           ))}
         </select>
-        <select name="sectionId" defaultValue={sectionId ?? ""} className="inp">
+        <select name="sectionId" defaultValue={sectionId ?? ""} aria-label="Filter by section" className="inp">
           <option value="">All sections</option>
           {allSections.filter((sc) => !classId || sc.classId === classId).map((sc) => (
             <option key={sc.id} value={sc.id}>{sc.name}</option>
           ))}
         </select>
         <div className="flex gap-2">
-          <select name="gender" defaultValue={gender ?? ""} className="inp flex-1">
+          <select name="gender" defaultValue={gender ?? ""} aria-label="Filter by gender" className="inp flex-1">
             <option value="">Gender</option>
             <option>Female</option>
             <option>Male</option>

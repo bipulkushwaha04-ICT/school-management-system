@@ -248,6 +248,7 @@ export function LogoManager({
             ref={inputRef}
             id="school-logo-file"
             type="file"
+            aria-label="School logo file"
             accept={SCHOOL_LOGO_INPUT_ACCEPT}
             className="sr-only"
             disabled={busy !== null}

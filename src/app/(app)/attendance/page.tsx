@@ -247,13 +247,14 @@ async function Register({ classId, sectionId, date, user }: { classId: number | 
                       <tr key={r.student.id}>
                         <td className="text-muted">{r.rollNo ?? "—"}</td>
                         <td className="font-semibold">{r.student.name}</td>
-                        {["P", "L", "A", "LV"].map((s) => (
+                        {(["P", "L", "A", "LV"] as const).map((s) => (
                           <td key={s} className="text-center">
                             <input
                               type="radio"
                               name={`s${r.student.id}`}
                               value={s}
                               defaultChecked={cur === s}
+                              aria-label={`${r.student.name}: ${s === "P" ? "Present" : s === "L" ? "Late" : s === "A" ? "Absent" : "Leave"}`}
                               className={`w-4 h-4 accent-forest cursor-pointer`}
                               style={{ accentColor: s === "P" ? "#1d5c3f" : s === "L" ? "#d9942a" : s === "A" ? "#b23a2f" : "#2e6f8e" }}
                             />
