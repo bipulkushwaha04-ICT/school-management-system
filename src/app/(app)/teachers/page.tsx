@@ -6,6 +6,7 @@ import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
 import { PageHead, Badge, FormModal, ModalCancel, Field, ConfirmButton, Icon, Empty } from "@/components/ui";
 import { todayStr } from "@/lib/grading";
+import { getWriteBlockReason } from "@/lib/subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,8 @@ export async function saveTeacher(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/teachers", blocked, true);
   const rawId = formData.get("id");
   const id = rawId ? Number(rawId) : null;
   const name = String(formData.get("name") ?? "").trim();
@@ -57,6 +60,8 @@ export async function deleteTeacher(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/teachers", blocked, true);
   const id = Number(formData.get("id"));
   const [row] = await db.select().from(teachers).where(and(eq(teachers.id, id), eq(teachers.schoolId, schoolId))).limit(1);
   if (!row) await flashTo("/teachers", "Teacher record was not found.", true);
@@ -73,6 +78,8 @@ export async function reactivateTeacher(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/teachers", blocked, true);
   const id = Number(formData.get("id"));
   const [row] = await db.select({ id: teachers.id }).from(teachers).where(and(eq(teachers.id, id), eq(teachers.schoolId, schoolId))).limit(1);
   if (!row) await flashTo("/teachers", "Teacher record was not found.", true);

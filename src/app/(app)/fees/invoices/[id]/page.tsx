@@ -5,6 +5,7 @@ import { db } from "@/db";
 import {
   feeInvoices,
   feeInvoiceItems,
+  feeInvoiceConcessions,
   feePayments,
   students,
   enrollments,
@@ -71,12 +72,13 @@ export default async function InvoicePrintPage({
     notFound();
   }
 
-  const [student, school, year, items, payments] = await Promise.all([
+  const [student, school, year, items, payments, concessions] = await Promise.all([
     db.select().from(students).where(and(eq(students.id, invoice.studentId), eq(students.schoolId, schoolId))).limit(1),
     getSchool(schoolId),
     db.select().from(academicYears).where(and(eq(academicYears.id, invoice.academicYearId), eq(academicYears.schoolId, schoolId))).limit(1),
     db.select().from(feeInvoiceItems).where(and(eq(feeInvoiceItems.invoiceId, invoiceId), eq(feeInvoiceItems.schoolId, schoolId))),
     db.select().from(feePayments).where(and(eq(feePayments.invoiceId, invoiceId), eq(feePayments.schoolId, schoolId))),
+    db.select().from(feeInvoiceConcessions).where(and(eq(feeInvoiceConcessions.invoiceId, invoiceId), eq(feeInvoiceConcessions.schoolId, schoolId))),
   ]);
 
   if (!student[0]) notFound();
@@ -191,6 +193,12 @@ export default async function InvoicePrintPage({
         <div className="ml-auto mt-5 max-w-xs space-y-2 text-sm">
           <p className="flex justify-between"><span>Subtotal</span><strong>{money(invoice.subtotalPaisa)}</strong></p>
           <p className="flex justify-between"><span>Discount</span><strong>{money(invoice.discountPaisa)}</strong></p>
+          {concessions.map((c) => (
+            <p key={c.id} className="flex justify-between text-xs text-gray-600">
+              <span>Concession: {c.title}</span>
+              <span>−{money(c.amountPaisa)}</span>
+            </p>
+          ))}
           <p className="flex justify-between border-t pt-2 text-base"><span>Total Amount</span><strong>{money(invoice.totalPaisa)}</strong></p>
           <p className="flex justify-between text-green-700"><span>Total Paid</span><strong>{money(paid)}</strong></p>
           <p className="flex justify-between border-t pt-2 text-base text-red-700"><span>Balance Due</span><strong>{money(balance)}</strong></p>

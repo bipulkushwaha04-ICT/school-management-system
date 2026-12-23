@@ -6,6 +6,7 @@ import { currentSchoolId } from "@/lib/tenant";
 import { flashTo, changePassword, logout } from "@/actions/auth";
 import { fmtDate } from "@/lib/grading";
 import { PageHead, Badge, Field, Icon } from "@/components/ui";
+import { getWriteBlockReason } from "@/lib/subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,8 @@ export async function saveMyProfile(formData: FormData) {
   "use server";
   const user = await requireUser();
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/profile", blocked, true);
 
   const rawEmail = s(formData.get("email"));
   const email = rawEmail ? rawEmail.toLowerCase() : user.email;

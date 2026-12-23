@@ -6,6 +6,9 @@ import { flashTo } from "@/actions/auth";
 import { fmtDate } from "@/lib/grading";
 import { currentSchoolId } from "@/lib/tenant";
 import { PageHead, Badge, FormModal, ModalCancel, Field, ConfirmButton, Icon, Empty } from "@/components/ui";
+import { getWriteBlockReason } from "@/lib/subscriptions";
+import { isFeatureEnabled } from "@/lib/feature-flags";
+import { BsDateInput } from "@/components/BsDateInput";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +17,8 @@ export async function publishNotice(formData: FormData) {
   const user = await requireUser();
   if (user.role === "student" || user.role === "parent") await flashTo("/dashboard", "Not permitted.", true);
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/notices", blocked, true);
   const title = String(formData.get("title") ?? "").trim();
   const body = String(formData.get("body") ?? "").trim();
   const priority = String(formData.get("priority") ?? "normal");
@@ -56,6 +61,8 @@ export async function deleteNotice(formData: FormData) {
   const user = await requireUser();
   if (user.role !== "admin") await flashTo("/notices", "Only administrators can delete notices.", true);
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/notices", blocked, true);
   const id = Number(formData.get("id"));
   if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/notices", "Invalid notice.", true);
   const [row] = await db
@@ -74,6 +81,7 @@ export default async function NoticesPage() {
   const schoolId = await currentSchoolId();
   const isAdmin = user.role === "admin";
   const canPublish = user.role === "admin" || user.role === "teacher";
+  const bsEnabled = await isFeatureEnabled("nepal_bs_calendar", schoolId);
   const now = new Date();
   const cutoff = new Date(now.getTime() - 3 * 86400_000);
 
@@ -141,9 +149,10 @@ export default async function NoticesPage() {
                     <option value="important">Important</option>
                   </select>
                 </Field>
-                <Field label="Expiry (optional)">
-                  <input name="expiresAt" type="date" className="inp" />
-                </Field>
+                <div className="grid gap-3">
+                  <span className="lbl">Expiry (optional)</span>
+                  <BsDateInput name="expiresAt" bsEnabled={bsEnabled} ariaLabel="Notice expiry date" />
+                </div>
               </div>
               {isAdmin ? (
                 <div className="grid grid-cols-2 gap-3">

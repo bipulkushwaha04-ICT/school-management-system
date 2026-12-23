@@ -7,11 +7,12 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "node --conditions=react-server --import tsx --test tests/grading.test.ts tests/auth.test.ts tests/csv.test.ts tests/security.test.ts tests/logo.test.ts tests/hardening.test.ts",
+    "test": "node --conditions=react-server --import tsx --test tests/grading.test.ts tests/auth.test.ts tests/csv.test.ts tests/security.test.ts tests/logo.test.ts tests/hardening.test.ts tests/bs-date.test.ts tests/fee-concessions.test.ts tests/subscriptions.test.ts",
     "check:superadmin": "node scripts/check-superadmin.mjs"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.1",
+    "@sbmdkl/nepali-date-converter": "2.0.5",
     "@vercel/blob": "^3.0.0",
     "dotenv": "17.3.1",
     "drizzle-orm": "0.45.2",

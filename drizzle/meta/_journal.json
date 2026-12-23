@@ -64,6 +64,13 @@
       "when": 1797864151754,
       "tag": "0008_qa_hardening",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797959168628,
+      "tag": "0009_nepal_release1",
+      "breakpoints": true
     }
   ]
 }

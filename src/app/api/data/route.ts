@@ -27,6 +27,8 @@ import {
   feeInvoices,
   feeInvoiceItems,
   feePayments,
+  feeConcessions,
+  feeInvoiceConcessions,
 } from "@/db/schema";
 import { getSessionUser, hashPassword } from "@/lib/auth";
 import crypto from "node:crypto";
@@ -35,6 +37,12 @@ import { currentSchoolId } from "@/lib/tenant";
 import { computeClassResults, getScale } from "@/lib/grading";
 import { csvCell, toCsv as toCsvLines } from "@/lib/csv";
 import { isSameOriginRequest } from "@/lib/request-security";
+import {
+  getWriteBlockReason,
+  getStudentLimitForSchool,
+  countNonDeletedStudentsInPayload,
+} from "@/lib/subscriptions";
+import { isFeatureEnabled } from "@/lib/feature-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -186,6 +194,8 @@ export async function GET(req: Request) {
       ["fee_invoices", feeInvoices],
       ["fee_invoice_items", feeInvoiceItems],
       ["fee_payments", feePayments],
+      ["fee_concessions", feeConcessions],
+      ["fee_invoice_concessions", feeInvoiceConcessions],
     ] as const;
 
     const out: Record<string, unknown[]> = {};
@@ -210,7 +220,7 @@ export async function GET(req: Request) {
       JSON.stringify(
         {
           app: "sjjs-sms",
-          version: 2,
+          version: 3,
           credentialsIncluded: false,
           schoolId,
           exportedAt: new Date().toISOString(),
@@ -532,6 +542,14 @@ export async function POST(req: Request) {
 
   const schoolId = await currentSchoolId();
 
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) {
+    return NextResponse.json(
+      { error: blocked },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } }
+    );
+  }
+
   const url = new URL(req.url);
 
   if (url.searchParams.get("op") !== "restore") {
@@ -582,6 +600,7 @@ export async function POST(req: Request) {
 
   // Tenant tables in foreign-key order. Every delete and insert is scoped to
   // the signed-in admin's school, so other schools are never touched.
+  // Tables added in backup v3 are optional so v2 backups still restore.
   const tenantTables: [string, any][] = [
     ["academic_years", academicYears],
     ["classes", classes],
@@ -603,21 +622,41 @@ export async function POST(req: Request) {
     ["audit_logs", auditLogs],
     ["fee_categories", feeCategories],
     ["fee_structures", feeStructures],
+    ["fee_concessions", feeConcessions],
     ["fee_invoices", feeInvoices],
     ["fee_invoice_items", feeInvoiceItems],
     ["fee_payments", feePayments],
+    ["fee_invoice_concessions", feeInvoiceConcessions],
   ];
+  const optionalBackupTables = new Set(["fee_concessions", "fee_invoice_concessions"]);
 
-  // A partial backup would orphan rows, so every tenant table must be present.
+  // A partial backup would orphan rows, so every required tenant table must be present.
   const missing = tenantTables
     .map(([name]) => name)
-    .filter((name) => !Array.isArray(payload.data[name]));
+    .filter((name) => !optionalBackupTables.has(name) && !Array.isArray(payload.data[name]));
   if (!Array.isArray(payload.data.settings)) missing.push("settings");
   if (missing.length > 0) {
     return NextResponse.json(
       { error: `Backup is incomplete. Missing: ${missing.join(", ")}.` },
       { status: 400 }
     );
+  }
+
+  // Restoring replaces the tenant's student list, so enforce the plan limit on
+  // the incoming (non-deleted) student count before touching any data.
+  if (await isFeatureEnabled("subscription_enforcement", schoolId)) {
+    const limitInfo = await getStudentLimitForSchool(schoolId);
+    if (limitInfo.limit != null) {
+      const incoming = countNonDeletedStudentsInPayload(payload.data.students);
+      if (incoming > limitInfo.limit) {
+        return NextResponse.json(
+          {
+            error: `This backup contains ${incoming} active students, which exceeds your plan limit of ${limitInfo.limit}${limitInfo.planName ? ` on ${limitInfo.planName}` : ""}. Nothing was changed.`,
+          },
+          { status: 400, headers: { "Cache-Control": "private, no-store" } }
+        );
+      }
+    }
   }
 
   const prepared: [string, any, Record<string, unknown>[]][] = [];
@@ -632,7 +671,10 @@ export async function POST(req: Request) {
     );
 
     for (const [name, table] of tenantTables) {
-      const rows = (payload.data[name] as unknown[]).map((raw) =>
+      const rawRows = optionalBackupTables.has(name) && !Array.isArray(payload.data[name])
+        ? []
+        : (payload.data[name] as unknown[]);
+      const rows = rawRows.map((raw) =>
         prepareRow(table, raw, schoolId, name)
       );
       // The platform owner account is managed outside school restores.
@@ -716,7 +758,8 @@ export async function POST(req: Request) {
     "users", "parent_children", "class_subjects", "enrollments", "attendance",
     "examinations", "exam_subjects", "marks", "notes", "notices", "grading_scale",
     "audit_logs", "fee_categories", "fee_structures", "fee_invoices",
-    "fee_invoice_items", "fee_payments", "sessions",
+    "fee_invoice_items", "fee_payments", "fee_concessions",
+    "fee_invoice_concessions", "sessions",
   ];
   for (const tableName of sequenceTables) {
     operations.push(db.execute(sql.raw(

@@ -150,7 +150,7 @@ export async function assignSubscription(formData: FormData) {
     const raw = text(formData.get(key));
     if (!raw) return { ok: true, value: null as Date | null };
     if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return { ok: false, value: null as Date | null };
-    const parsed = new Date(`${raw}T23:59:59Z`);
+    const parsed = new Date(`${raw}T23:59:59+05:45`);
     return Number.isNaN(parsed.getTime())
       ? { ok: false, value: null as Date | null }
       : { ok: true, value: parsed };
@@ -166,6 +166,7 @@ export async function assignSubscription(formData: FormData) {
     status,
     expiresAt: expiresAt.value,
     trialEndsAt: trialEndsAt.value,
+    updatedById: admin.id,
     updatedAt: new Date(),
   };
   const [existing] = await db.select({ id: schoolSubscriptions.id }).from(schoolSubscriptions).where(eq(schoolSubscriptions.schoolId, schoolId)).limit(1);
@@ -180,19 +181,114 @@ export async function savePlatformSettings(formData: FormData) {
   const keys = [
     "platform_name", "platform_email", "platform_contact", "default_currency",
     "registration_enabled", "school_approval_required", "maintenance_mode", "email_configured",
+    "nepal_bs_calendar", "fee_concessions", "subscription_enforcement",
+    "subscription_grace_days", "subscription_warning_days",
   ];
+  const booleanKeys = new Set([
+    "registration_enabled",
+    "school_approval_required",
+    "maintenance_mode",
+    "email_configured",
+    "nepal_bs_calendar",
+    "fee_concessions",
+    "subscription_enforcement",
+  ]);
+  const numberLimits: Record<string, [number, number]> = {
+    subscription_grace_days: [0, 90],
+    subscription_warning_days: [0, 90],
+  };
+  for (const [key, [min, max]] of Object.entries(numberLimits)) {
+    const raw = String(formData.get(key) ?? "").trim();
+    if (raw === "") continue;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min || n > max) {
+      await flashTo(
+        "/superadmin/settings",
+        `${key === "subscription_grace_days" ? "Grace days" : "Warning days"} must be a whole number between ${min} and ${max}.`,
+        true,
+      );
+    }
+  }
   for (const key of keys) {
-    const isBoolean =
-      key.endsWith("_enabled") ||
-      key.endsWith("_required") ||
-      key === "maintenance_mode" ||
-      key === "email_configured";
-    const value = isBoolean
-      ? String(formData.get(key) === "on")
-      : text(formData.get(key)) ?? "";
+    const isBoolean = booleanKeys.has(key);
+    let value: string;
+    if (isBoolean) {
+      value = String(formData.get(key) === "on");
+    } else if (key in numberLimits) {
+      const raw = String(formData.get(key) ?? "").trim();
+      value = raw === "" ? "" : String(Math.floor(Number(raw)));
+    } else {
+      value = text(formData.get(key)) ?? "";
+    }
     await db.insert(platformSettings).values({ key, value })
       .onConflictDoUpdate({ target: platformSettings.key, set: { value, updatedAt: new Date() } });
   }
-  await logAudit(admin.id, "Platform settings updated", "settings");
+  await logAudit(
+    admin.id,
+    "Platform settings updated",
+    "settings",
+    undefined,
+    `flags: bs=${formData.get("nepal_bs_calendar") === "on"}, concessions=${formData.get("fee_concessions") === "on"}, enforcement=${formData.get("subscription_enforcement") === "on"}`,
+  );
   await flashTo("/superadmin/settings", "Platform settings saved.");
+}
+
+/** Platform Super Admin override: exemption from subscription enforcement. */
+export async function setSubscriptionOverride(formData: FormData) {
+  const admin = await requirePlatformAdmin();
+  const schoolId = Number(formData.get("schoolId"));
+  if (!Number.isInteger(schoolId) || schoolId <= 0) {
+    await flashTo("/superadmin/subscriptions", "Invalid school.", true);
+  }
+  const [school] = await db.select({ id: schools.id }).from(schools).where(eq(schools.id, schoolId)).limit(1);
+  if (!school) await flashTo("/superadmin/subscriptions", "School not found.", true);
+  const [existing] = await db
+    .select({ id: schoolSubscriptions.id })
+    .from(schoolSubscriptions)
+    .where(eq(schoolSubscriptions.schoolId, schoolId))
+    .limit(1);
+  if (!existing) await flashTo("/superadmin/subscriptions", "Assign a subscription plan before setting an override.", true);
+
+  const exempt = formData.get("enforcementExempt") === "on";
+  const reason = text(formData.get("exemptReason"));
+  const rawUntil = text(formData.get("exemptUntil"));
+  if (exempt && (!reason || reason.length < 3)) {
+    await flashTo("/superadmin/subscriptions", "Enter a reason for the enforcement exemption.", true);
+  }
+  let exemptUntil: Date | null = null;
+  if (rawUntil) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rawUntil)) {
+      await flashTo("/superadmin/subscriptions", "Enter a valid exemption end date.", true);
+    }
+    const parsed = new Date(`${rawUntil}T23:59:59+05:45`);
+    if (Number.isNaN(parsed.getTime())) {
+      await flashTo("/superadmin/subscriptions", "Enter a valid exemption end date.", true);
+    }
+    exemptUntil = parsed;
+  }
+
+  await db
+    .update(schoolSubscriptions)
+    .set({
+      enforcementExempt: exempt,
+      exemptReason: exempt ? reason : null,
+      exemptUntil: exempt ? exemptUntil : null,
+      updatedById: admin.id,
+      updatedAt: new Date(),
+    })
+    .where(eq(schoolSubscriptions.schoolId, schoolId));
+
+  await logAudit(
+    admin.id,
+    "Subscription override updated",
+    "school",
+    schoolId,
+    exempt
+      ? `exempt=true reason=${reason}${rawUntil ? ` until=${rawUntil}` : ""}`
+      : "exempt=false (override cleared)",
+  );
+  await flashTo(
+    "/superadmin/subscriptions",
+    exempt ? "Subscription enforcement exemption saved." : "Subscription enforcement exemption cleared.",
+  );
 }

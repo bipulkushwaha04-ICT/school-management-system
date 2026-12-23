@@ -5,6 +5,7 @@ import { requireRole, logAudit } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
 import { PageHead, Field } from "@/components/ui";
+import { getWriteBlockReason } from "@/lib/subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +16,8 @@ export async function addSubject(formData: FormData) {
 
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/subjects", blocked, true);
 
   const name = String(formData.get("name") ?? "").trim();
   const code = String(formData.get("code") ?? "").trim().toUpperCase();
@@ -68,6 +71,8 @@ export async function updateSubject(formData: FormData) {
 
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/subjects", blocked, true);
 
   const id = Number(formData.get("id"));
   const name = String(formData.get("name") ?? "").trim();
@@ -143,6 +148,8 @@ export async function deleteSubject(formData: FormData) {
 
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/subjects", blocked, true);
   const id = Number(formData.get("id"));
 
   if (!Number.isInteger(id) || id <= 0) {

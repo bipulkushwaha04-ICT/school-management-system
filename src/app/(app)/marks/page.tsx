@@ -9,6 +9,7 @@ import { fmtDate } from "@/lib/grading";
 import { PageHead, Badge, Icon, Empty, Field } from "@/components/ui";
 import MarksEntryTable from "./marks-entry-table";
 import MarksSelection from "./marks-selection";
+import { getWriteBlockReason } from "@/lib/subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +20,8 @@ export async function submitMarks(formData: FormData) {
   const user = await requireUser();
   if (user.role === "student" || user.role === "parent") await flashTo("/dashboard", "Not permitted.", true);
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/marks", blocked, true);
 
   const examSubjectId = Number(formData.get("examSubjectId"));
   if (!Number.isInteger(examSubjectId) || examSubjectId <= 0) await flashTo("/marks", "Select a subject first.", true);

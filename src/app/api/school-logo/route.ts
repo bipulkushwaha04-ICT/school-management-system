@@ -13,6 +13,7 @@ import {
 } from "@/lib/school-logo";
 import { processSchoolLogo } from "@/lib/logo-image";
 import { deleteSchoolLogoFile, saveSchoolLogoFile } from "@/lib/logo-storage";
+import { getWriteBlockReason } from "@/lib/subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -78,6 +79,9 @@ export async function POST(req: Request) {
   const auth = await authorizeSchoolAdmin();
   if ("response" in auth) return auth.response;
   const { user, schoolId } = auth;
+
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return jsonError(blocked, 403);
 
   const limited = await checkRateLimit(user.id);
   if (limited) return limited;
@@ -190,6 +194,9 @@ export async function DELETE(req: Request) {
   const auth = await authorizeSchoolAdmin();
   if ("response" in auth) return auth.response;
   const { user, schoolId } = auth;
+
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return jsonError(blocked, 403);
 
   const limited = await checkRateLimit(user.id);
   if (limited) return limited;

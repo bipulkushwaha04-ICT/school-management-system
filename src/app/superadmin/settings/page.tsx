@@ -44,6 +44,35 @@ export default async function PlatformSettingsPage() {
         </section>
 
         <section className="border-t border-linesoft pt-5">
+          <h2 className="font-display text-base font-semibold text-ink">Nepal Edition feature flags</h2>
+          <p className="mt-1 text-xs text-muted">
+            Disabled by default. Changes are server-enforced and audit-logged. Per-school overrides can be set in the database by platform operations.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className="flex items-center gap-2 text-sm text-inksoft">
+              <input type="checkbox" name="nepal_bs_calendar" defaultChecked={bool("nepal_bs_calendar")} className="h-4 w-4 accent-forest" />
+              Nepal BS calendar (dual dates &amp; BS input)
+            </label>
+            <label className="flex items-center gap-2 text-sm text-inksoft">
+              <input type="checkbox" name="fee_concessions" defaultChecked={bool("fee_concessions")} className="h-4 w-4 accent-forest" />
+              Fee concessions &amp; discounts
+            </label>
+            <label className="flex items-center gap-2 text-sm text-inksoft">
+              <input type="checkbox" name="subscription_enforcement" defaultChecked={bool("subscription_enforcement")} className="h-4 w-4 accent-forest" />
+              Subscription enforcement (limits, expiry, read-only)
+            </label>
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <Field label="Subscription grace days">
+              <input name="subscription_grace_days" type="number" min="0" max="90" defaultValue={values["subscription_grace_days"] || "7"} className="inp" />
+            </Field>
+            <Field label="Expiry warning days">
+              <input name="subscription_warning_days" type="number" min="0" max="90" defaultValue={values["subscription_warning_days"] || "14"} className="inp" />
+            </Field>
+          </div>
+        </section>
+
+        <section className="border-t border-linesoft pt-5">
           <h2 className="font-display text-base font-semibold text-ink">Operations</h2>
           <div className="mt-3 space-y-3">
             <label className="flex items-center gap-2 text-sm text-inksoft">

@@ -5,6 +5,9 @@ import { Flash } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { isPlatformAdminUser } from "@/lib/platform-identity";
 import { getSchool } from "@/lib/grading";
+import { isFeatureEnabled } from "@/lib/feature-flags";
+import { getSubscriptionSummary } from "@/lib/subscriptions";
+import { SubscriptionBanner } from "@/components/SubscriptionBanner";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +18,14 @@ export default async function AppLayout({
 }) {
   const user = await requireUser();
   const school = await getSchool(user.schoolId ?? 1);
+
+  let subscriptionSummary = null;
+  if (user.role === "admin" && !isPlatformAdminUser(user)) {
+    const schoolId = user.schoolId ?? 1;
+    if (await isFeatureEnabled("subscription_enforcement", schoolId)) {
+      subscriptionSummary = await getSubscriptionSummary(schoolId);
+    }
+  }
 
   let items: NavItem[];
 
@@ -115,6 +126,7 @@ export default async function AppLayout({
           </div>
         </header>
         <main id="main-content" className="px-4 sm:px-6 lg:px-8 py-6 lg:py-8 max-w-[1400px]">
+          {subscriptionSummary && <SubscriptionBanner summary={subscriptionSummary} />}
           {children}
         </main>
         <Flash />

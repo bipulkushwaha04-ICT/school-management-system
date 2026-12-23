@@ -9,6 +9,7 @@ import { flashTo } from "@/actions/auth";
 import { attendancePct, computeClassResults, fmtDate, getScale, todayStr } from "@/lib/grading";
 import { PageHead, Badge, Donut, Icon, Empty, FormModal, ModalCancel, ConfirmButton } from "@/components/ui";
 import { StudentForm, deleteStudent } from "../page";
+import { isFeatureEnabled } from "@/lib/feature-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +19,7 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
   if (!Number.isSafeInteger(studentId) || studentId <= 0) notFound();
   const user = await requireUser();
   const schoolId = await currentSchoolId();
+  const bsEnabled = await isFeatureEnabled("nepal_bs_calendar", schoolId);
 
   if (user.role === "student" && user.studentId !== studentId) redirect("/dashboard");
   if (user.role === "parent") {
@@ -219,7 +221,7 @@ export default async function StudentDetailPage({ params }: { params: Promise<{ 
           {canEdit && (
             <div className="flex gap-2">
               <FormModal title={`Edit — ${st.name}`} btnClass="btn-ghost" icon="edit" label="Edit" wide>
-                <StudentForm classes={classesAll} sections={sectionsAll} student={{ ...st, admissionDate: active?.admissionDate }} classId={active?.classId ?? null} sectionId={active?.sectionId ?? null} rollNo={active?.rollNo ?? null} />
+                <StudentForm classes={classesAll} sections={sectionsAll} student={{ ...st, admissionDate: active?.admissionDate }} classId={active?.classId ?? null} sectionId={active?.sectionId ?? null} rollNo={active?.rollNo ?? null} bsEnabled={bsEnabled} />
               </FormModal>
               <ConfirmButton
                 action={deleteStudent}

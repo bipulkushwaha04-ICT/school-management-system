@@ -8,6 +8,7 @@ import { currentSchoolId } from "@/lib/tenant";
 import { PageHead, Badge, FormModal, ConfirmButton, Icon, Empty } from "@/components/ui";
 import { FileNoteForm, ReadNote } from "./FileNoteForm";
 import { NoteForm } from "./NoteForm";
+import { getWriteBlockReason } from "@/lib/subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +17,8 @@ export async function saveNote(formData: FormData) {
   const user = await requireUser();
   if (user.role === "student" || user.role === "parent") await flashTo("/dashboard", "Not permitted.", true);
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/notes", blocked, true);
   const title = String(formData.get("title") ?? "").trim();
   const classId = formData.get("classId") ? Number(formData.get("classId")) : null;
   const sectionId = formData.get("sectionId") ? Number(formData.get("sectionId")) : null;
@@ -72,6 +75,8 @@ export async function deleteNote(formData: FormData) {
     await flashTo("/dashboard", "Not permitted.", true);
   }
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/notes", blocked, true);
   const id = Number(formData.get("id"));
   if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/notes", "Invalid note.", true);
   const [row] = await db.select().from(notes).where(and(eq(notes.id, id), eq(notes.schoolId, schoolId))).limit(1);

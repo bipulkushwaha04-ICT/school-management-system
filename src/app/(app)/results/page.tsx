@@ -17,6 +17,7 @@ import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
 import { computeClassResults, fmtDate, getScale, StudentResult } from "@/lib/grading";
 import { PageHead, Badge, Icon, Empty, Field } from "@/components/ui";
+import { getWriteBlockReason } from "@/lib/subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +25,8 @@ export async function setExamStatus(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/results", blocked, true);
   const id = Number(formData.get("id"));
   const status = String(formData.get("status"));
   if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/results", "Invalid examination.", true);

@@ -5,6 +5,7 @@ import { requireRole, logAudit } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
 import { PageHead, Badge, Icon, Empty } from "@/components/ui";
+import { getWriteBlockReason } from "@/lib/subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -12,6 +13,8 @@ export async function promoteStudents(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/promotion", blocked, true);
   const fromClass = Number(formData.get("fromClass"));
   const fromSection = formData.get("fromSection") ? Number(formData.get("fromSection")) : null;
   const toClass = Number(formData.get("toClass"));

@@ -9,6 +9,14 @@ import { flashTo } from "@/actions/auth";
 import { PageHead, Badge, FormModal, ModalCancel, Field, ConfirmButton, Icon, Empty } from "@/components/ui";
 import { todayStr, getSchool } from "@/lib/grading";
 import { dateYearsBefore, isValidDateString } from "@/lib/date-validation";
+import { feePaymentPool } from "@/lib/fee-payment-pool";
+import {
+  getWriteBlockReason,
+  acquireStudentLock,
+  assertStudentLimitInTransaction,
+} from "@/lib/subscriptions";
+import { isFeatureEnabled } from "@/lib/feature-flags";
+import { BsDateInput } from "@/components/BsDateInput";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +27,8 @@ export async function saveStudent(formData: FormData) {
 
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/students", blocked, true);
 
   const id = formData.get("id")
     ? Number(formData.get("id"))
@@ -212,12 +222,56 @@ export async function saveStudent(formData: FormData) {
   if (id !== null) {
     await db.update(students).set(data).where(and(eq(students.id, id), eq(students.schoolId, schoolId)));
   } else {
-    const [row] = await db
-      .insert(students)
-      .values({ ...data, schoolId })
-      .returning({ id: students.id });
-
-    studentId = row.id;
+    // Serialize student creation per school and re-check the plan limit inside
+    // the transaction so concurrent requests cannot exceed the limit.
+    const client = await feePaymentPool.connect();
+    try {
+      await client.query("BEGIN");
+      await acquireStudentLock(client, schoolId);
+      const limitError = await assertStudentLimitInTransaction(client, schoolId);
+      if (limitError) {
+        await client.query("ROLLBACK");
+        return await flashTo("/students", limitError, true);
+      }
+      const inserted = await client.query<{ id: number }>(
+        `INSERT INTO students
+          (school_id, name, admission_no, dob, gender, address, contact, email,
+           nationality, blood_group, father_name, mother_name, guardian_name,
+           guardian_contact, guardian_occupation, previous_school)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+         RETURNING id`,
+        [
+          schoolId,
+          data.name,
+          data.admissionNo,
+          data.dob,
+          data.gender,
+          data.address,
+          data.contact,
+          data.email,
+          data.nationality,
+          data.bloodGroup,
+          data.fatherName,
+          data.motherName,
+          data.guardianName,
+          data.guardianContact,
+          data.guardianOccupation,
+          data.previousSchool,
+        ],
+      );
+      const newId = inserted.rows[0]?.id;
+      if (!newId) throw new Error("Student creation failed.");
+      await client.query("COMMIT");
+      studentId = newId;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      if ((error as { code?: string }).code === "23505") {
+        return await flashTo("/students", `Admission number ${admissionNo} is already in use.`, true);
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   // Save enrollment for the active academic year.
@@ -278,6 +332,8 @@ export async function deleteStudent(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/students", blocked, true);
   const id = Number(formData.get("id"));
   if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/students", "Invalid student record.", true);
   const [row] = await db.select().from(students).where(and(eq(students.id, id), eq(students.schoolId, schoolId), isNull(students.deletedAt))).limit(1);
@@ -314,6 +370,7 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
   if (user.role === "student") redirect(`/students/${user.studentId}`);
   if (user.role === "parent") redirect("/dashboard");
   const isAdmin = user.role === "admin";
+  const bsEnabled = await isFeatureEnabled("nepal_bs_calendar", schoolId);
 
   const sp = await searchParams;
   const q = String(sp.q ?? "").trim();
@@ -399,7 +456,7 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
       <PageHead title="Students" sub={`${rows.length} students · Academic year ${activeYear?.name ?? "—"}`}>
         {isAdmin && (
           <FormModal title="Admit new student" icon="plus" label="Add student" wide>
-            <StudentForm classes={allClasses} sections={allSections} />
+            <StudentForm classes={allClasses} sections={allSections} bsEnabled={bsEnabled} />
           </FormModal>
         )}
       </PageHead>
@@ -472,7 +529,7 @@ export default async function StudentsPage({ searchParams }: { searchParams: Pro
                       {isAdmin && (
                         <td className="text-right whitespace-nowrap">
                           <FormModal title={`Edit — ${r.student.name}`} btnClass="btn-ghost btn-sm" icon="edit" label="Edit" wide>
-                            <StudentForm classes={allClasses} sections={allSections} student={r.student} classId={r.classId} sectionId={r.sectionId} rollNo={r.rollNo} admissionDate={r.admissionDate} />
+                            <StudentForm classes={allClasses} sections={allSections} student={r.student} classId={r.classId} sectionId={r.sectionId} rollNo={r.rollNo} admissionDate={r.admissionDate} bsEnabled={bsEnabled} />
                           </FormModal>
                           <span className="inline-block w-1" />
                           <ConfirmButton
@@ -507,6 +564,7 @@ export function StudentForm({
   sectionId,
   rollNo,
   admissionDate,
+  bsEnabled = false,
 }: {
   classes: { id: number; name: string }[];
   sections: { id: number; classId: number; name: string }[];
@@ -515,6 +573,7 @@ export function StudentForm({
   sectionId?: number | null;
   rollNo?: number | null;
   admissionDate?: string | null;
+  bsEnabled?: boolean;
 }) {
   return (
     <form action={saveStudent} className="grid grid-cols-2 gap-3.5">
@@ -525,9 +584,10 @@ export function StudentForm({
       <Field label="Admission no. *">
         <input name="admissionNo" defaultValue={student?.admissionNo ?? ""} required className="inp font-mono" />
       </Field>
-      <Field label="Date of birth">
-        <input name="dob" type="date" max={todayStr()} defaultValue={student?.dob ?? ""} className="inp" />
-      </Field>
+      <div className="grid gap-3">
+        <span className="lbl">Date of birth</span>
+        <BsDateInput name="dob" bsEnabled={bsEnabled} defaultValue={student?.dob ?? ""} max={todayStr()} ariaLabel="Date of birth" />
+      </div>
       <Field label="Gender">
         <select name="gender" defaultValue={student?.gender ?? ""} className="inp">
           <option value="">—</option>
@@ -547,9 +607,10 @@ export function StudentForm({
       <Field label="Roll no.">
         <input name="rollNo" type="number" min="1" defaultValue={rollNo ?? ""} className="inp" />
       </Field>
-      <Field label="Admission date">
-        <input name="admissionDate" type="date" max={todayStr()} defaultValue={admissionDate ?? student?.admissionDate ?? todayStr()} className="inp" />
-      </Field>
+      <div className="grid gap-3">
+        <span className="lbl">Admission date</span>
+        <BsDateInput name="admissionDate" bsEnabled={bsEnabled} defaultValue={admissionDate ?? student?.admissionDate ?? todayStr()} max={todayStr()} ariaLabel="Admission date" />
+      </div>
       <Field label="Blood group">
         <select name="bloodGroup" defaultValue={student?.bloodGroup ?? ""} className="inp">
           <option value="">—</option>

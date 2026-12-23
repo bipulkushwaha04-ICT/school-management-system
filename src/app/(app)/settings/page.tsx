@@ -9,6 +9,7 @@ import { currentSchoolId } from "@/lib/tenant";
 import { PageHead, Icon, Field, Badge } from "@/components/ui";
 import { RestoreForm } from "./RestoreForm";
 import { LogoManager } from "./LogoManager";
+import { getWriteBlockReason } from "@/lib/subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +28,8 @@ export async function saveSchoolSettings(formData: FormData) {
 
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/settings", blocked, true);
 
   const read = (name: string) => String(formData.get(name) ?? "").trim().slice(0, MAX_TEXT);
   const name = read("name");
@@ -81,6 +84,8 @@ export async function saveGradingScale(formData: FormData) {
 
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/settings", blocked, true);
 
   const count = Number(formData.get("rowCount"));
   if (!Number.isInteger(count) || count < 1 || count > 30) {

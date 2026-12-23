@@ -5,6 +5,7 @@ import { users, students, teachers, sessions, parentChildren } from "@/db/schema
 import { requireRole, hashPassword, logAudit } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
+import { getWriteBlockReason } from "@/lib/subscriptions";
 import {
   PageHead,
   Badge,
@@ -24,6 +25,8 @@ export async function createStudentAccount(formData: FormData) {
 
   const admin = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, admin);
+  if (blocked) return await flashTo("/users", blocked, true);
   const studentId = Number(formData.get("studentId"));
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const password = String(formData.get("password") ?? "");
@@ -97,6 +100,8 @@ export async function createTeacherAccount(formData: FormData) {
 
   const admin = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, admin);
+  if (blocked) return await flashTo("/users", blocked, true);
   const teacherId = Number(formData.get("teacherId"));
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const password = String(formData.get("password") ?? "");
@@ -170,6 +175,8 @@ export async function resetAccountPassword(formData: FormData) {
 
   const admin = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, admin);
+  if (blocked) return await flashTo("/users", blocked, true);
   const userId = Number(formData.get("userId"));
   const password = String(formData.get("password") ?? "");
 
@@ -217,6 +224,8 @@ export async function createParentAccount(formData: FormData) {
 
   const admin = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, admin);
+  if (blocked) return await flashTo("/users", blocked, true);
   const name = String(formData.get("name") ?? "").trim();
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const password = String(formData.get("password") ?? "");

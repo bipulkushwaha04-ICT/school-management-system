@@ -6,6 +6,10 @@ import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
 import { fmtDate, todayStr, addDays } from "@/lib/grading";
 import { PageHead, Badge, FormModal, ModalCancel, Field, ConfirmButton, Icon, Empty } from "@/components/ui";
+import { getWriteBlockReason } from "@/lib/subscriptions";
+import { isFeatureEnabled } from "@/lib/feature-flags";
+import { BsDateInput } from "@/components/BsDateInput";
+import { DualDate } from "@/components/DualDate";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +21,8 @@ export async function saveExam(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/examinations", blocked, true);
   const rawId = formData.get("id");
   const id = rawId ? Number(rawId) : null;
   if (rawId && (!Number.isInteger(id) || id! <= 0)) await flashTo("/examinations", "Invalid examination record.", true);
@@ -78,6 +84,8 @@ export async function deleteExam(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/examinations", blocked, true);
   const id = Number(formData.get("id"));
   const [row] = await db.select().from(examinations).where(and(eq(examinations.id, id), eq(examinations.schoolId, schoolId))).limit(1);
   if (!row) await flashTo("/examinations", "Examination was not found.", true);
@@ -90,6 +98,8 @@ export async function saveExamSubject(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/examinations", blocked, true);
   const examId = Number(formData.get("examId"));
   const classId = Number(formData.get("classId"));
   const subjectId = Number(formData.get("subjectId"));
@@ -125,6 +135,8 @@ export async function bulkAddExamSubjects(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/examinations", blocked, true);
   const examId = Number(formData.get("examId"));
   const classId = Number(formData.get("classId"));
   const fullMarks = Number(formData.get("fullMarks") ?? 100);
@@ -159,6 +171,8 @@ export async function removeExamSubject(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/examinations", blocked, true);
   const id = Number(formData.get("id"));
   const examId = Number(formData.get("examId"));
   if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/examinations", "Invalid subject entry.", true);
@@ -185,6 +199,7 @@ export default async function ExamsPage({ searchParams }: { searchParams: Promis
   const user = await requireUser();
   const schoolId = await currentSchoolId();
   const isAdmin = user.role === "admin";
+  const bsEnabled = await isFeatureEnabled("nepal_bs_calendar", schoolId);
   const sp = await searchParams;
 
   const [allYears, allClasses] = await Promise.all([
@@ -235,7 +250,7 @@ export default async function ExamsPage({ searchParams }: { searchParams: Promis
       <PageHead title="Examinations" sub="Terminal exams, unit tests, internal and practical assessments">
         {isAdmin && (
           <FormModal title="New examination" icon="plus" label="New examination">
-            <ExamForm years={allYears} today={todayStr()} />
+            <ExamForm years={allYears} today={todayStr()} bsEnabled={bsEnabled} />
           </FormModal>
         )}
       </PageHead>
@@ -260,7 +275,7 @@ export default async function ExamsPage({ searchParams }: { searchParams: Promis
                     {e.status === "published" ? <Badge tone="green">Published</Badge> : e.status === "completed" ? <Badge tone="blue">Completed</Badge> : upcoming ? <Badge tone="amber">Upcoming</Badge> : <Badge tone="gray">Scheduled</Badge>}
                   </div>
                   <div className="text-xs text-muted mt-0.5">
-                    {e.examType} · {year} · {fmtDate(e.startDate)} – {fmtDate(e.endDate)} · {classCount} class{classCount === 1 ? "" : "es"} · {subjCount} subject entries
+                    {e.examType} · {year} · <DualDate date={e.startDate} bsEnabled={bsEnabled} /> – <DualDate date={e.endDate} bsEnabled={bsEnabled} /> · {classCount} class{classCount === 1 ? "" : "es"} · {subjCount} subject entries
                   </div>
                 </div>
                 <div className="flex gap-2">
@@ -270,7 +285,7 @@ export default async function ExamsPage({ searchParams }: { searchParams: Promis
                         <Icon name="gear" className="w-3.5 h-3.5" /> Subjects & marks
                       </a>
                       <FormModal title={`Edit — ${e.name}`} btnClass="btn-ghost btn-sm" icon="edit" label="Edit">
-                        <ExamForm years={allYears} exam={e} today={todayStr()} />
+                        <ExamForm years={allYears} exam={e} today={todayStr()} bsEnabled={bsEnabled} />
                       </FormModal>
                       <ConfirmButton action={deleteExam} icon="trash" label="Delete" className="btn-danger btn-sm" message={`Delete ${e.name}? Its subject settings and marks will be removed.`} confirmText="Delete" fields={[{ name: "id", value: String(e.id) }]} />
                     </>
@@ -398,7 +413,7 @@ async function ExamConfig({ examId, allClasses, data, schoolId }: { examId: numb
   );
 }
 
-function ExamForm({ years, exam, today }: { years: { id: number; name: string }[]; exam?: any; today: string }) {
+function ExamForm({ years, exam, today, bsEnabled }: { years: { id: number; name: string }[]; exam?: any; today: string; bsEnabled: boolean }) {
   return (
     <form action={saveExam} className="space-y-4">
       {exam && <input type="hidden" name="id" value={exam.id} />}
@@ -421,12 +436,14 @@ function ExamForm({ years, exam, today }: { years: { id: number; name: string }[
         </select>
       </Field>
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Start date">
-          <input name="startDate" type="date" defaultValue={exam?.startDate ?? today} className="inp" />
-        </Field>
-        <Field label="End date">
-          <input name="endDate" type="date" defaultValue={exam?.endDate ?? addDays(new Date(), 6)} className="inp" />
-        </Field>
+        <div className="grid gap-3">
+          <span className="lbl">Start date</span>
+          <BsDateInput name="startDate" bsEnabled={bsEnabled} defaultValue={exam?.startDate ?? today} ariaLabel="Exam start date" />
+        </div>
+        <div className="grid gap-3">
+          <span className="lbl">End date</span>
+          <BsDateInput name="endDate" bsEnabled={bsEnabled} defaultValue={exam?.endDate ?? addDays(new Date(), 6)} ariaLabel="Exam end date" />
+        </div>
       </div>
       <Field label="Status">
         <select name="status" defaultValue={exam?.status ?? "scheduled"} className="inp">

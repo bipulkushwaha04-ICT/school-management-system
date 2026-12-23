@@ -5,26 +5,85 @@ import { requireRole, logAudit } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
 import { PageHead, Badge, FormModal, ModalCancel, Field, ConfirmButton, Icon, Empty } from "@/components/ui";
+import { getWriteBlockReason } from "@/lib/subscriptions";
+import { isFeatureEnabled } from "@/lib/feature-flags";
+import { BsDateInput } from "@/components/BsDateInput";
+import { DualDate } from "@/components/DualDate";
+import { isValidDateString } from "@/lib/date-validation";
 
 export const dynamic = "force-dynamic";
+
+function parseYearDates(formData: FormData): { ok: true; startAd: string | null; endAd: string | null } | { ok: false; error: string } {
+  const startRaw = String(formData.get("startAd") ?? "").trim();
+  const endRaw = String(formData.get("endAd") ?? "").trim();
+  const startAd = startRaw || null;
+  const endAd = endRaw || null;
+  if (startAd && !isValidDateString(startAd)) return { ok: false, error: "Enter a valid academic year start date." };
+  if (endAd && !isValidDateString(endAd)) return { ok: false, error: "Enter a valid academic year end date." };
+  if ((startAd && !endAd) || (!startAd && endAd)) {
+    return { ok: false, error: "Enter both the start and end date, or leave both empty." };
+  }
+  if (startAd && endAd && startAd > endAd) {
+    return { ok: false, error: "The academic year end date cannot be before its start date." };
+  }
+  return { ok: true, startAd, endAd };
+}
 
 export async function addYear(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/academic-years", blocked, true);
   const name = String(formData.get("name") ?? "").trim();
   if (!name) await flashTo("/academic-years", "Year name is required (e.g. 2083/2084).", true);
+  const dates = parseYearDates(formData);
+  if (!dates.ok) return await flashTo("/academic-years", dates.error, true);
   const exists = await db.select().from(academicYears).where(and(eq(academicYears.name, name), eq(academicYears.schoolId, schoolId))).limit(1);
   if (exists.length > 0) await flashTo("/academic-years", `${name} already exists.`, true);
-  await db.insert(academicYears).values({ name, status: "archived", schoolId });
+  await db.insert(academicYears).values({
+    name,
+    status: "archived",
+    schoolId,
+    startAd: dates.startAd,
+    endAd: dates.endAd,
+  });
   await logAudit(user.id, "Created academic year", "year", undefined, name);
   await flashTo("/academic-years", `${name} created (archived until activated).`);
+}
+
+export async function updateYearDates(formData: FormData) {
+  "use server";
+  const user = await requireRole("admin");
+  const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/academic-years", blocked, true);
+  const id = Number(formData.get("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/academic-years", "Invalid academic year.", true);
+  const [row] = await db.select().from(academicYears).where(and(eq(academicYears.id, id), eq(academicYears.schoolId, schoolId))).limit(1);
+  if (!row) await flashTo("/academic-years", "Academic year not found.", true);
+  const dates = parseYearDates(formData);
+  if (!dates.ok) return await flashTo("/academic-years", dates.error, true);
+  await db
+    .update(academicYears)
+    .set({ startAd: dates.startAd, endAd: dates.endAd })
+    .where(and(eq(academicYears.id, id), eq(academicYears.schoolId, schoolId)));
+  await logAudit(
+    user.id,
+    "Updated academic year dates",
+    "year",
+    id,
+    `${row.name}: ${dates.startAd ?? "—"} to ${dates.endAd ?? "—"} (AD)`,
+  );
+  await flashTo("/academic-years", `${row.name} dates updated.`);
 }
 
 export async function setActiveYear(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/academic-years", blocked, true);
   const id = Number(formData.get("id"));
   if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/academic-years", "Invalid academic year.", true);
   const [row] = await db.select().from(academicYears).where(and(eq(academicYears.id, id), eq(academicYears.schoolId, schoolId))).limit(1);
@@ -39,6 +98,8 @@ export async function archiveYear(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/academic-years", blocked, true);
   const id = Number(formData.get("id"));
   if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/academic-years", "Invalid academic year.", true);
   const [row] = await db.select().from(academicYears).where(and(eq(academicYears.id, id), eq(academicYears.schoolId, schoolId))).limit(1);
@@ -56,6 +117,7 @@ export async function archiveYear(formData: FormData) {
 export default async function AcademicYearsPage() {
   await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const bsEnabled = await isFeatureEnabled("nepal_bs_calendar", schoolId);
   const [yearsList, enrRows, examRows] = await Promise.all([
     db.select().from(academicYears).where(eq(academicYears.schoolId, schoolId)).orderBy(desc(academicYears.id)),
     db
@@ -83,6 +145,16 @@ export default async function AcademicYearsPage() {
             <Field label="Year (Nepali fiscal) *">
               <input name="name" placeholder="e.g. 2083/2084" required className="inp" />
             </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3">
+                <span className="lbl">Start date (optional)</span>
+                <BsDateInput name="startAd" bsEnabled={bsEnabled} ariaLabel="Academic year start date" />
+              </div>
+              <div className="grid gap-3">
+                <span className="lbl">End date (optional)</span>
+                <BsDateInput name="endAd" bsEnabled={bsEnabled} ariaLabel="Academic year end date" />
+              </div>
+            </div>
             <p className="text-xs text-muted">The year is created as archived. Activate it when you are ready, and it will replace the current active year.</p>
             <div className="flex justify-end gap-2">
               <ModalCancel />
@@ -98,12 +170,19 @@ export default async function AcademicYearsPage() {
         ) : (
           <div className="overflow-x-auto"><table className="tbl">
             <thead>
-              <tr><th>Year</th><th>Status</th><th>Active students</th><th>Examinations</th><th>Created</th><th className="text-right">Actions</th></tr>
+              <tr><th>Year</th><th>Period (AD)</th><th>Status</th><th>Active students</th><th>Examinations</th><th>Created</th><th className="text-right">Actions</th></tr>
             </thead>
             <tbody>
               {years.map(({ y, students, exams }) => (
                 <tr key={y.id} className={y.status === "active" ? "bg-forest-mist/40" : ""}>
                   <td className="font-bold">{y.name}</td>
+                  <td className="text-xs text-inksoft">
+                    {y.startAd && y.endAd ? (
+                      <DualDate date={y.startAd} bsEnabled={bsEnabled} />
+                    ) : null}
+                    {y.startAd && y.endAd ? <span className="mx-1">→</span> : null}
+                    {y.startAd && y.endAd ? <DualDate date={y.endAd} bsEnabled={bsEnabled} /> : "—"}
+                  </td>
                   <td>
                     {y.status === "active" ? <Badge tone="green">Active</Badge> : <Badge tone="gray">Archived</Badge>}
                   </td>
@@ -111,6 +190,26 @@ export default async function AcademicYearsPage() {
                   <td>{exams}</td>
                   <td className="text-muted text-xs">{new Date(y.createdAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</td>
                   <td className="text-right whitespace-nowrap">
+                    <FormModal title={`Academic year dates — ${y.name}`} btnClass="btn-ghost btn-sm" icon="calendar" label="Dates">
+                      <form action={updateYearDates} className="grid gap-3.5">
+                        <input type="hidden" name="id" value={y.id} />
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <div className="grid gap-3">
+                            <span className="lbl">Start date</span>
+                            <BsDateInput name="startAd" bsEnabled={bsEnabled} defaultValue={y.startAd} ariaLabel="Start date" />
+                          </div>
+                          <div className="grid gap-3">
+                            <span className="lbl">End date</span>
+                            <BsDateInput name="endAd" bsEnabled={bsEnabled} defaultValue={y.endAd} ariaLabel="End date" />
+                          </div>
+                        </div>
+                        <p className="text-xs text-muted">Dates are stored as AD and displayed in BS and AD when the BS calendar feature is enabled.</p>
+                        <div className="flex justify-end gap-2">
+                          <ModalCancel />
+                          <button className="btn-primary btn-sm" type="submit">Save dates</button>
+                        </div>
+                      </form>
+                    </FormModal>
                     {y.status !== "active" && (
                       <>
                         <form action={setActiveYear} className="inline">

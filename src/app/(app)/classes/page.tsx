@@ -5,6 +5,7 @@ import { requireUser, requireRole, logAudit } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
 import { PageHead, Badge, Icon, ConfirmButton, Field, Empty, FormModal, ModalCancel } from "@/components/ui";
+import { getWriteBlockReason } from "@/lib/subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,8 @@ export async function addClass(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/classes", blocked, true);
   const name = String(formData.get("name") ?? "").trim();
   const level = String(formData.get("level") ?? "").trim() || "Test";
   if (!name) await flashTo("/classes", "Class name is required.", true);
@@ -46,6 +49,8 @@ export async function addSection(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/classes", blocked, true);
   const classId = Number(formData.get("classId"));
   const name = String(formData.get("name") ?? "").trim().toUpperCase();
   if (!name) await flashTo("/classes", "Section name is required.", true);
@@ -64,6 +69,8 @@ export async function deleteSection(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/classes", blocked, true);
   const id = Number(formData.get("id"));
   if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/classes", "Invalid section.", true);
   const [sec] = await db.select().from(sections).where(and(eq(sections.id, id), eq(sections.schoolId, schoolId))).limit(1);
@@ -79,6 +86,8 @@ export async function saveAssignment(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/classes", blocked, true);
   const classId = Number(formData.get("classId"));
   const subjectId = Number(formData.get("subjectId"));
   const teacherId = formData.get("teacherId") ? Number(formData.get("teacherId")) : null;
@@ -125,6 +134,8 @@ export async function removeAssignment(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/classes", blocked, true);
   const id = Number(formData.get("id"));
   if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/classes", "Invalid assignment.", true);
   const [row] = await db
@@ -142,6 +153,8 @@ export async function setClassTeacher(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/classes", blocked, true);
   const id = Number(formData.get("id"));
   if (!Number.isSafeInteger(id) || id <= 0) await flashTo("/classes", "Invalid assignment.", true);
   const row = (await db.select().from(classSubjects).where(and(eq(classSubjects.id, id), eq(classSubjects.schoolId, schoolId))).limit(1))[0];

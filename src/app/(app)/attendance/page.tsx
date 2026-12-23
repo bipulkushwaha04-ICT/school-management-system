@@ -8,6 +8,9 @@ import { flashTo } from "@/actions/auth";
 import { attendancePct, fmtDate, todayStr, addDays, dateStr, getSchool } from "@/lib/grading";
 import { isValidDateString } from "@/lib/date-validation";
 import { PageHead, Badge, Donut, Icon, Empty, Field } from "@/components/ui";
+import { getWriteBlockReason } from "@/lib/subscriptions";
+import { isFeatureEnabled } from "@/lib/feature-flags";
+import { BsDateInput } from "@/components/BsDateInput";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +28,8 @@ export async function markAttendance(formData: FormData) {
     return;
   }
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) return await flashTo("/attendance", blocked, true);
   const classId = Number(formData.get("classId"));
   const sectionId = formData.get("sectionId") ? Number(formData.get("sectionId")) : null;
   const date = String(formData.get("date") ?? "").slice(0, 10);
@@ -136,6 +141,7 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
 async function Register({ classId, sectionId, date, user }: { classId: number | null; sectionId: number | null; date: string; mode: string; user: any }) {
   const schoolId = await currentSchoolId();
   const isAdmin = user.role === "admin";
+  const bsEnabled = await isFeatureEnabled("nepal_bs_calendar", schoolId);
   const [allClasses, allSections, myClasses] = await Promise.all([
     db.select().from(classes).where(eq(classes.schoolId, schoolId)).orderBy(classes.sortOrder),
     db.select().from(sections).where(eq(sections.schoolId, schoolId)).orderBy(sections.name),
@@ -217,9 +223,10 @@ async function Register({ classId, sectionId, date, user }: { classId: number | 
             ))}
           </select>
         </Field>
-        <Field label="Date">
-          <input name="date" type="date" defaultValue={date} max={todayStr()} className="inp" />
-        </Field>
+        <div className="grid gap-3">
+          <span className="lbl">Date</span>
+          <BsDateInput name="date" bsEnabled={bsEnabled} defaultValue={date} max={todayStr()} ariaLabel="Attendance date" />
+        </div>
         <div className="flex items-end">
           <button type="submit" className="btn-primary w-full">
             <Icon name="check" className="w-4 h-4" /> Load register

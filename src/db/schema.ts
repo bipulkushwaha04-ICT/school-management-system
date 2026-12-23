@@ -10,7 +10,9 @@ import {
   timestamp,
   uniqueIndex,
   index,
+  check,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 /* --------------------------------- Tenancy -------------------------------- */
 
@@ -203,9 +205,17 @@ export const academicYears = pgTable(
     schoolId: schoolFk(),
     name: text("name").notNull(),
     status: varchar("status", { length: 12 }).notNull().default("active"),
+    startAd: date("start_ad"),
+    endAd: date("end_ad"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("uq_academic_year_name").on(t.schoolId, t.name)],
+  (t) => [
+    uniqueIndex("uq_academic_year_name").on(t.schoolId, t.name),
+    check(
+      "academic_years_ad_range_check",
+      sql`${t.startAd} is null or ${t.endAd} is null or ${t.startAd} <= ${t.endAd}`,
+    ),
+  ],
 );
 
 export const classSubjects = pgTable(
@@ -510,6 +520,12 @@ export const schoolSubscriptions = pgTable(
     startsAt: timestamp("starts_at", { withTimezone: true }).notNull().defaultNow(),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }),
+    graceUntil: timestamp("grace_until", { withTimezone: true }),
+    enforcementExempt: boolean("enforcement_exempt").notNull().default(false),
+    exemptReason: text("exempt_reason"),
+    exemptUntil: timestamp("exempt_until", { withTimezone: true }),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    updatedById: integer("updated_by_id").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -517,6 +533,24 @@ export const schoolSubscriptions = pgTable(
     uniqueIndex("uq_school_subscription").on(t.schoolId),
     index("idx_subscriptions_status").on(t.status),
     index("idx_subscriptions_expiry").on(t.expiresAt),
+  ],
+);
+
+/** Per-plan feature entitlements. Missing rows fall back to code defaults. */
+export const planEntitlements = pgTable(
+  "plan_entitlements",
+  {
+    id: serial("id").primaryKey(),
+    planId: integer("plan_id").notNull().references(() => subscriptionPlans.id, { onDelete: "cascade" }),
+    featureKey: varchar("feature_key", { length: 60 }).notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    limitValue: integer("limit_value"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("uq_plan_entitlement").on(t.planId, t.featureKey),
+    index("idx_plan_entitlements_plan").on(t.planId),
   ],
 );
 
@@ -564,5 +598,84 @@ export const feePayments = pgTable(
     index("idx_fee_payment_invoice").on(t.schoolId, t.invoiceId),
     index("idx_fee_payment_date").on(t.schoolId, t.paidAt),
     index("idx_fee_payment_status").on(t.schoolId, t.invoiceId, t.status),
+  ],
+);
+
+
+/* --------------------- Nepal Edition Release 1 additions ------------------ */
+
+/** Approved fee concessions. Discounts are applied only when an invoice is issued. */
+export const feeConcessions = pgTable(
+  "fee_concessions",
+  {
+    id: serial("id").primaryKey(),
+    schoolId: schoolFk(),
+    studentId: integer("student_id").references(() => students.id, { onDelete: "restrict" }),
+    feeCategoryId: integer("fee_category_id").references(() => feeCategories.id, { onDelete: "restrict" }),
+    feeStructureId: integer("fee_structure_id").references(() => feeStructures.id, { onDelete: "set null" }),
+    academicYearId: integer("academic_year_id").references(() => academicYears.id, { onDelete: "restrict" }),
+    title: text("title").notNull(),
+    reason: text("reason").notNull(),
+    notes: text("notes"),
+    discountType: varchar("discount_type", { length: 10 }).notNull(),
+    discountValue: integer("discount_value").notNull(),
+    maxDiscountPaisa: integer("max_discount_paisa"),
+    effectiveFrom: date("effective_from").notNull(),
+    effectiveTo: date("effective_to"),
+    status: varchar("status", { length: 12 }).notNull().default("pending"),
+    requestedById: integer("requested_by_id").references(() => users.id, { onDelete: "set null" }),
+    approvedById: integer("approved_by_id").references(() => users.id, { onDelete: "set null" }),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    cancelledById: integer("cancelled_by_id").references(() => users.id, { onDelete: "set null" }),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    cancelReason: text("cancel_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_fee_concessions_school_status").on(t.schoolId, t.status, t.effectiveFrom, t.effectiveTo),
+    index("idx_fee_concessions_student").on(t.schoolId, t.studentId),
+    index("idx_fee_concessions_category").on(t.schoolId, t.feeCategoryId),
+    index("idx_fee_concessions_structure").on(t.schoolId, t.feeStructureId),
+    check("fee_concessions_type_check", sql`${t.discountType} in ('fixed', 'percent')`),
+    check(
+      "fee_concessions_value_check",
+      sql`${t.discountValue} > 0 and (${t.discountType} <> 'percent' or ${t.discountValue} <= 10000)`,
+    ),
+    check(
+      "fee_concessions_cap_check",
+      sql`${t.maxDiscountPaisa} is null or ${t.maxDiscountPaisa} > 0`,
+    ),
+    check(
+      "fee_concessions_scope_check",
+      sql`${t.studentId} is not null or ${t.feeCategoryId} is not null`,
+    ),
+    check(
+      "fee_concessions_effective_check",
+      sql`${t.effectiveTo} is null or ${t.effectiveFrom} <= ${t.effectiveTo}`,
+    ),
+    check(
+      "fee_concessions_status_check",
+      sql`${t.status} in ('pending', 'approved', 'rejected', 'cancelled', 'expired')`,
+    ),
+  ],
+);
+
+/** Immutable snapshot of the concession applied to an issued invoice. */
+export const feeInvoiceConcessions = pgTable(
+  "fee_invoice_concessions",
+  {
+    id: serial("id").primaryKey(),
+    schoolId: schoolFk(),
+    invoiceId: integer("invoice_id").notNull().references(() => feeInvoices.id, { onDelete: "cascade" }),
+    feeConcessionId: integer("fee_concession_id").references(() => feeConcessions.id, { onDelete: "set null" }),
+    title: text("title").notNull(),
+    discountType: varchar("discount_type", { length: 10 }).notNull(),
+    discountValue: integer("discount_value").notNull(),
+    amountPaisa: integer("amount_paisa").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("idx_fee_invoice_concessions_invoice").on(t.schoolId, t.invoiceId),
   ],
 );

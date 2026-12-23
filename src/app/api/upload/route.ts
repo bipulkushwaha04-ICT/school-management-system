@@ -10,6 +10,7 @@ import { getSessionUser, logAudit } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { ALLOWED_UPLOAD_EXTENSIONS, uploadContentType } from "@/lib/upload-policy";
 import { isSameOriginRequest } from "@/lib/request-security";
+import { getWriteBlockReason } from "@/lib/subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -71,6 +72,14 @@ export async function POST(req: Request) {
   }
 
   const schoolId = await currentSchoolId();
+
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) {
+    return NextResponse.json(
+      { error: blocked },
+      { status: 403, headers: { "Cache-Control": "private, no-store" } }
+    );
+  }
 
   const fd = await req.formData();
   const file = fd.get("file");

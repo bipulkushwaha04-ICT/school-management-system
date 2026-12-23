@@ -8,7 +8,9 @@ import {
   feeStructures,
   feeInvoices,
   feeInvoiceItems,
+  feeInvoiceConcessions,
   feePayments,
+  feeConcessions,
   students,
   parentChildren,
 } from "@/db/schema";
@@ -22,6 +24,12 @@ import { todayStr } from "@/lib/grading";
 import { currentSchoolId } from "@/lib/tenant";
 import { MAX_FEE_PAISA, parseNprToPaisa } from "@/lib/money";
 import { isValidDateString } from "@/lib/date-validation";
+import { isFeatureEnabled } from "@/lib/feature-flags";
+import { hasFeature, getWriteBlockReason } from "@/lib/subscriptions";
+import { calculateInvoiceConcession, type ConcessionRecord } from "@/lib/fee-concessions";
+import { BsDateInput } from "@/components/BsDateInput";
+import { DualDate } from "@/components/DualDate";
+import { FeeConcessionsManager } from "@/components/FeeConcessionsManager";
 
 export const dynamic = "force-dynamic";
 
@@ -50,6 +58,8 @@ export async function addFeeCategory(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) await flashTo("/fees", blocked, true);
   const name = String(formData.get("name") ?? "").trim();
   const description = String(formData.get("description") ?? "").trim();
 
@@ -75,6 +85,8 @@ export async function addFeeStructure(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) await flashTo("/fees", blocked, true);
 
   const categoryId = Number(formData.get("categoryId"));
   const classId = Number(formData.get("classId"));
@@ -155,6 +167,8 @@ export async function setFeeStructureActive(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) await flashTo("/fees", blocked, true);
   const id = Number(formData.get("id"));
   const active = String(formData.get("active")) === "true";
 
@@ -192,6 +206,8 @@ export async function setFeeCategoryActive(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) await flashTo("/fees", blocked, true);
   const id = Number(formData.get("id"));
   const active = String(formData.get("active")) === "true";
 
@@ -244,6 +260,8 @@ export async function createFeeInvoice(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) await flashTo("/fees", blocked, true);
 
   const studentId = Number(formData.get("studentId"));
   const structureId = Number(formData.get("structureId"));
@@ -292,6 +310,46 @@ export async function createFeeInvoice(formData: FormData) {
     return;
   }
 
+  // Fee concessions: server-side, non-stackable selection. Only approved and
+  // effective concessions apply, and the result is snapshotted on the invoice.
+  let appliedConcession: ConcessionRecord | null = null;
+  let discountPaisa = 0;
+  let totalPaisa = structure.amountPaisa;
+  if (await hasFeature(schoolId, "fee_concessions")) {
+    const concessionRows = await db
+      .select({
+        id: feeConcessions.id,
+        title: feeConcessions.title,
+        discountType: feeConcessions.discountType,
+        discountValue: feeConcessions.discountValue,
+        maxDiscountPaisa: feeConcessions.maxDiscountPaisa,
+        effectiveFrom: feeConcessions.effectiveFrom,
+        effectiveTo: feeConcessions.effectiveTo,
+        status: feeConcessions.status,
+        studentId: feeConcessions.studentId,
+        feeCategoryId: feeConcessions.feeCategoryId,
+        feeStructureId: feeConcessions.feeStructureId,
+        academicYearId: feeConcessions.academicYearId,
+      })
+      .from(feeConcessions)
+      .where(and(eq(feeConcessions.schoolId, schoolId), eq(feeConcessions.status, "approved")));
+    const calculation = calculateInvoiceConcession(
+      concessionRows as ConcessionRecord[],
+      {
+        studentId,
+        feeCategoryId: structure.categoryId,
+        feeStructureId: structure.id,
+        academicYearId: structure.academicYearId,
+        issueDate: today,
+      },
+      structure.amountPaisa,
+    );
+    if (!calculation.ok) return await flashTo("/fees", calculation.error, true);
+    appliedConcession = calculation.concession;
+    discountPaisa = calculation.discountPaisa;
+    totalPaisa = calculation.totalPaisa;
+  }
+
   const invoiceNo = `INV-${Date.now()}-${randomUUID().slice(0, 8).toUpperCase()}`;
 
   let invoiceId: number;
@@ -316,8 +374,8 @@ export async function createFeeInvoice(formData: FormData) {
         today,
         dueDate,
         structure.amountPaisa,
-        0,
-        structure.amountPaisa,
+        discountPaisa,
+        totalPaisa,
         "issued",
         user.id,
         schoolId,
@@ -343,11 +401,28 @@ export async function createFeeInvoice(formData: FormData) {
         structure.categoryId,
         "School fee",
         structure.amountPaisa,
-        0,
-        structure.amountPaisa,
+        discountPaisa,
+        totalPaisa,
         schoolId,
       ],
     );
+
+    if (appliedConcession && discountPaisa > 0) {
+      await client.query(
+        `INSERT INTO fee_invoice_concessions
+          (invoice_id, fee_concession_id, title, discount_type, discount_value, amount_paisa, school_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          invoiceId,
+          appliedConcession.id,
+          appliedConcession.title,
+          appliedConcession.discountType,
+          appliedConcession.discountValue,
+          discountPaisa,
+          schoolId,
+        ],
+      );
+    }
 
     await client.query("COMMIT");
   } catch (error) {
@@ -357,14 +432,27 @@ export async function createFeeInvoice(formData: FormData) {
     client.release();
   }
 
-  await logAudit(user.id, "Created fee invoice", "fee_invoice", invoiceId, invoiceNo);
-  await flashTo("/fees", `Invoice ${invoiceNo} created.`);
+  await logAudit(
+    user.id,
+    "Created fee invoice",
+    "fee_invoice",
+    invoiceId,
+    `${invoiceNo}${discountPaisa > 0 ? ` · concession ${appliedConcession?.title ?? ""}: -${money(discountPaisa)}` : ""}`,
+  );
+  await flashTo(
+    "/fees",
+    discountPaisa > 0
+      ? `Invoice ${invoiceNo} created with concession "${appliedConcession?.title}" (${money(discountPaisa)} off).`
+      : `Invoice ${invoiceNo} created.`,
+  );
 }
 
 export async function collectFeePayment(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) await flashTo("/fees", blocked, true);
 
   const invoiceId = Number(formData.get("invoiceId"));
   const parsedAmount = parseNprToPaisa(formData.get("amount"));
@@ -456,6 +544,8 @@ export async function voidFeeInvoice(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) await flashTo("/fees", blocked, true);
   const invoiceId = Number(formData.get("invoiceId"));
   const reason = String(formData.get("reason") ?? "").trim().slice(0, 300);
 
@@ -521,6 +611,8 @@ export async function reverseFeePayment(formData: FormData) {
   "use server";
   const user = await requireRole("admin");
   const schoolId = await currentSchoolId();
+  const blocked = await getWriteBlockReason(schoolId, user);
+  if (blocked) await flashTo("/fees", blocked, true);
   const paymentId = Number(formData.get("paymentId"));
   const reason = String(formData.get("reason") ?? "").trim().slice(0, 300);
 
@@ -609,6 +701,8 @@ export async function reverseFeePayment(formData: FormData) {
 export default async function FeesPage() {
   const user = await requireUser();
   const schoolId = await currentSchoolId();
+  const bsEnabled = await isFeatureEnabled("nepal_bs_calendar", schoolId);
+  const concessionsEnabled = await hasFeature(schoolId, "fee_concessions");
 
   const [categories, structures, years, schoolClasses] = await Promise.all([
     db.select().from(feeCategories).where(eq(feeCategories.schoolId, schoolId)).orderBy(feeCategories.name),
@@ -660,6 +754,7 @@ export default async function FeesPage() {
     yearName: academicYears.name,
     issueDate: feeInvoices.issueDate,
     dueDate: feeInvoices.dueDate,
+    discountPaisa: feeInvoices.discountPaisa,
     totalPaisa: feeInvoices.totalPaisa,
     status: feeInvoices.status,
     voidReason: feeInvoices.voidReason,
@@ -715,7 +810,7 @@ export default async function FeesPage() {
     );
   }
 
-  const [allStudents, paymentRows] = await Promise.all([
+  const [allStudents, paymentRows, concessionRows] = await Promise.all([
     db.select({ id: students.id, name: students.name, admissionNo: students.admissionNo }).from(students).where(and(eq(students.schoolId, schoolId), isNull(students.deletedAt))).orderBy(students.name),
     db.select({
       id: feePayments.id,
@@ -728,6 +823,9 @@ export default async function FeesPage() {
       reversalReason: feePayments.reversalReason,
       reversedAt: feePayments.reversedAt,
     }).from(feePayments).where(eq(feePayments.schoolId, schoolId)).orderBy(desc(feePayments.paidAt)).limit(25),
+    concessionsEnabled
+      ? db.select().from(feeConcessions).where(eq(feeConcessions.schoolId, schoolId)).orderBy(desc(feeConcessions.id))
+      : Promise.resolve([]),
   ]);
 
   const activeInvoices = invoices.filter(
@@ -809,10 +907,31 @@ export default async function FeesPage() {
               {activeStructures.map((s) => <option key={s.id} value={s.id}>{s.className} · {s.category} · {s.yearName} · {money(s.amountPaisa)}</option>)}
             </select>
           </Field>
-          <Field label="Due date"><input className="inp" name="dueDate" type="date" min={todayStr()} required /></Field>
+          <div className="grid gap-3">
+            <span className="lbl">Due date *</span>
+            <BsDateInput name="dueDate" bsEnabled={bsEnabled} required min={todayStr()} ariaLabel="Due date" />
+          </div>
           <button className="btn-primary">Create invoice</button>
         </form>
+        {concessionsEnabled && (
+          <p className="mt-3 text-xs text-muted">
+            Approved fee concessions are applied automatically when this invoice is issued. Only one concession applies
+            per invoice (student-specific concessions take priority); if multiple concessions match, the invoice is not
+            created until you resolve the conflict.
+          </p>
+        )}
       </section>
+
+      {concessionsEnabled && (
+        <FeeConcessionsManager
+          concessions={concessionRows}
+          students={allStudents}
+          categories={activeCategories.map((c) => ({ id: c.id, name: c.name }))}
+          structures={structures}
+          years={years.map((y) => ({ id: y.id, name: y.name }))}
+          bsEnabled={bsEnabled}
+        />
+      )}
 
       <section className="card overflow-hidden mb-5">
         <div className="p-5 pb-2"><h2 className="font-bold">Fee categories</h2></div>
@@ -896,13 +1015,16 @@ export default async function FeesPage() {
               const paid = Number(i.paidPaisa);
               const balance = i.status === "void" ? 0 : Math.max(0, i.totalPaisa - paid);
               return <tr key={i.id} className={i.status === "void" || i.studentDeletedAt ? "opacity-75" : ""}>
-                <td className="font-bold">{i.invoiceNo}<div className="text-xs text-muted">Due {i.dueDate}</div></td>
+                <td className="font-bold">{i.invoiceNo}<div className="text-xs text-muted">Due <DualDate date={i.dueDate} bsEnabled={bsEnabled} /></div></td>
                 <td>
                   {i.studentName}
                   {i.studentDeletedAt && <div><Badge tone="gray">Withdrawn</Badge></div>}
                 </td>
                 <td>{i.yearName}</td>
-                <td>{money(i.totalPaisa)}</td>
+                <td>
+                  {money(i.totalPaisa)}
+                  {i.discountPaisa > 0 && <div className="text-[11px] font-semibold text-forest">Concession −{money(i.discountPaisa)}</div>}
+                </td>
                 <td>{money(paid)}</td>
                 <td className="font-bold">{money(balance)}</td>
                 <td>
