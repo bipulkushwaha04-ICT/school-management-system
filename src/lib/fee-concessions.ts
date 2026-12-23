@@ -47,6 +47,30 @@ export type ConcessionCalculation =
     }
   | { ok: false; error: string };
 
+export type ConcessionApprovalDecision =
+  | { ok: true; selfApproved: boolean }
+  | { ok: false; error: string };
+
+/**
+ * Approval separation policy:
+ * - Two or more active administrators: the requester cannot approve their own concession.
+ * - Single active administrator: self-approval is allowed and flagged as audited self-approval.
+ */
+export function evaluateConcessionApproval(input: {
+  activeAdminCount: number;
+  requestedById: number | null;
+  approverId: number;
+}): ConcessionApprovalDecision {
+  const isRequester = input.requestedById != null && input.requestedById === input.approverId;
+  if (input.activeAdminCount >= 2 && isRequester) {
+    return {
+      ok: false,
+      error: "Another active administrator must approve a concession you created.",
+    };
+  }
+  return { ok: true, selfApproved: isRequester && input.activeAdminCount < 2 };
+}
+
 export type ConcessionDraft = {
   title: string;
   reason: string;

@@ -4,6 +4,7 @@ import { notices, classes, sections, users, enrollments, classSubjects, parentCh
 import { requireUser, logAudit } from "@/lib/auth";
 import { flashTo } from "@/actions/auth";
 import { fmtDate } from "@/lib/grading";
+import { isValidDateString } from "@/lib/date-validation";
 import { currentSchoolId } from "@/lib/tenant";
 import { PageHead, Badge, FormModal, ModalCancel, Field, ConfirmButton, Icon, Empty } from "@/components/ui";
 import { getWriteBlockReason } from "@/lib/subscriptions";
@@ -23,7 +24,10 @@ export async function publishNotice(formData: FormData) {
   const body = String(formData.get("body") ?? "").trim();
   const priority = String(formData.get("priority") ?? "normal");
   const expiresRaw = String(formData.get("expiresAt") ?? "").trim();
-  const expiresAt = expiresRaw ? new Date(`${expiresRaw}T23:59:59`) : null;
+  if (expiresRaw && !isValidDateString(expiresRaw)) {
+    await flashTo("/notices", "Invalid expiry date.", true);
+  }
+  const expiresAt = expiresRaw ? new Date(`${expiresRaw}T23:59:59+05:45`) : null;
   const classId = formData.get("classId") ? Number(formData.get("classId")) : null;
   const sectionId = formData.get("sectionId") ? Number(formData.get("sectionId")) : null;
   if (!title || !body) await flashTo("/notices", "Title and description are required.", true);

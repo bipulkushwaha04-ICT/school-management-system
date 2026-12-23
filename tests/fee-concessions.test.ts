@@ -224,3 +224,22 @@ test("discount never exceeds the fee amount or the configured cap", () => {
   assert.equal(computeDiscountPaisa({ ...baseConcession, discountType: "percent", discountValue: 10001 }, 1000).ok, false);
   assert.equal(computeDiscountPaisa({ ...baseConcession, discountValue: 0 }, 1000).ok, false);
 });
+
+test("approval separation: two admins require a different approver; single admin self-approval is flagged", async () => {
+  const { evaluateConcessionApproval } = await import("../src/lib/fee-concessions");
+  const blocked = evaluateConcessionApproval({ activeAdminCount: 2, requestedById: 10, approverId: 10 });
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) assert.match(blocked.error, /Another active administrator/);
+
+  const secondAdmin = evaluateConcessionApproval({ activeAdminCount: 2, requestedById: 10, approverId: 11 });
+  assert.deepEqual(secondAdmin, { ok: true, selfApproved: false });
+
+  const soleAdmin = evaluateConcessionApproval({ activeAdminCount: 1, requestedById: 10, approverId: 10 });
+  assert.deepEqual(soleAdmin, { ok: true, selfApproved: true });
+
+  const soleAdminOther = evaluateConcessionApproval({ activeAdminCount: 1, requestedById: 99, approverId: 10 });
+  assert.deepEqual(soleAdminOther, { ok: true, selfApproved: false });
+
+  const missingRequester = evaluateConcessionApproval({ activeAdminCount: 2, requestedById: null, approverId: 10 });
+  assert.deepEqual(missingRequester, { ok: true, selfApproved: false });
+});

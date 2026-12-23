@@ -5,6 +5,7 @@ import { requireUser, requireRole, logAudit } from "@/lib/auth";
 import { currentSchoolId } from "@/lib/tenant";
 import { flashTo } from "@/actions/auth";
 import { fmtDate, todayStr, addDays } from "@/lib/grading";
+import { isValidDateString } from "@/lib/date-validation";
 import { PageHead, Badge, FormModal, ModalCancel, Field, ConfirmButton, Icon, Empty } from "@/components/ui";
 import { getWriteBlockReason } from "@/lib/subscriptions";
 import { isFeatureEnabled } from "@/lib/feature-flags";
@@ -36,8 +37,8 @@ export async function saveExam(formData: FormData) {
   if (!Number.isInteger(academicYearId) || academicYearId <= 0) await flashTo("/examinations", "Select a valid academic year.", true);
   if (!EXAM_TYPES.includes(examType)) await flashTo("/examinations", "Select a valid examination type.", true);
   if (!["scheduled", "completed", "published"].includes(status)) await flashTo("/examinations", "Invalid examination status.", true);
-  if (startDate && Number.isNaN(new Date(`${startDate}T00:00:00`).getTime())) await flashTo("/examinations", "Invalid start date.", true);
-  if (endDate && Number.isNaN(new Date(`${endDate}T00:00:00`).getTime())) await flashTo("/examinations", "Invalid end date.", true);
+  if (startDate && !isValidDateString(startDate)) await flashTo("/examinations", "Invalid start date.", true);
+  if (endDate && !isValidDateString(endDate)) await flashTo("/examinations", "Invalid end date.", true);
   if (startDate && endDate && startDate > endDate) await flashTo("/examinations", "End date cannot be before the start date.", true);
 
   const [year] = await db.select({ id: academicYears.id }).from(academicYears).where(and(eq(academicYears.id, academicYearId), eq(academicYears.schoolId, schoolId))).limit(1);

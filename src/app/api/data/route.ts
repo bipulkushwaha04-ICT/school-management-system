@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { eq, and, inArray, ne, sql, getTableColumns } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   users,
@@ -21,7 +21,6 @@ import {
   gradingScale,
   settings,
   auditLogs,
-  sessions,
   feeCategories,
   feeStructures,
   feeInvoices,
@@ -37,50 +36,21 @@ import { currentSchoolId } from "@/lib/tenant";
 import { computeClassResults, getScale } from "@/lib/grading";
 import { csvCell, toCsv as toCsvLines } from "@/lib/csv";
 import { isSameOriginRequest } from "@/lib/request-security";
+import { getWriteBlockReason, countNonDeletedStudentsInPayload } from "@/lib/subscriptions";
+import { feePaymentPool } from "@/lib/fee-payment-pool";
+import { runSchoolRestore } from "@/lib/school-restore";
 import {
-  getWriteBlockReason,
-  getStudentLimitForSchool,
-  countNonDeletedStudentsInPayload,
-} from "@/lib/subscriptions";
-import { isFeatureEnabled } from "@/lib/feature-flags";
+  BACKUP_TABLES,
+  BACKUP_VERSION,
+  OPTIONAL_RESTORE_TABLES,
+  RESTORE_SEQUENCE_TABLES,
+  RESTORE_TENANT_TABLES,
+  findMissingRestoreTables,
+  isTenantSettingKey,
+  prepareBackupRow,
+} from "@/lib/school-backup";
 
 export const dynamic = "force-dynamic";
-
-/** Settings keys belonging to one school (see settingKey in lib/grading). */
-function isTenantSettingKey(key: string, schoolId: number): boolean {
-  if (schoolId === 1) return !/^s\d+:/.test(key);
-  return key.startsWith(`s${schoolId}:`);
-}
-
-/**
- * Maps a JSON backup row back onto a table's columns: unknown keys are
- * dropped, timestamps become Dates, and school_id is forced to this tenant.
- */
-function prepareRow(table: any, raw: unknown, schoolId: number, name: string): Record<string, unknown> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error(`Invalid row in ${name}.`);
-  }
-  const src = raw as Record<string, unknown>;
-  const cols = getTableColumns(table) as Record<string, any>;
-  const row: Record<string, unknown> = {};
-  for (const [prop, col] of Object.entries(cols)) {
-    if (!(prop in src)) continue;
-    let value = src[prop];
-    if (value != null && col.columnType === "PgTimestamp" && typeof value === "string") {
-      const d = new Date(value);
-      if (Number.isNaN(d.getTime())) throw new Error(`Invalid date in ${name}.${prop}.`);
-      value = d;
-    }
-    row[prop] = value;
-  }
-  if ("schoolId" in cols) {
-    if (src.schoolId != null && Number(src.schoolId) !== schoolId) {
-      throw new Error(`The ${name} data belongs to a different school.`);
-    }
-    row.schoolId = schoolId;
-  }
-  return row;
-}
 
 const csvEscape = csvCell;
 
@@ -169,34 +139,7 @@ export async function GET(req: Request) {
   }
 
   if (op === "backup") {
-    const tables = [
-      ["academic_years", academicYears],
-      ["classes", classes],
-      ["sections", sections],
-      ["subjects", subjects],
-      ["students", students],
-      ["teachers", teachers],
-      ["users", users],
-      ["parent_children", parentChildren],
-      ["class_subjects", classSubjects],
-      ["enrollments", enrollments],
-      ["attendance", attendance],
-      ["examinations", examinations],
-      ["exam_subjects", examSubjects],
-      ["marks", marks],
-      ["notes", notes],
-      ["notices", notices],
-      ["grading_scale", gradingScale],
-      ["settings", settings],
-      ["audit_logs", auditLogs],
-      ["fee_categories", feeCategories],
-      ["fee_structures", feeStructures],
-      ["fee_invoices", feeInvoices],
-      ["fee_invoice_items", feeInvoiceItems],
-      ["fee_payments", feePayments],
-      ["fee_concessions", feeConcessions],
-      ["fee_invoice_concessions", feeInvoiceConcessions],
-    ] as const;
+    const tables = BACKUP_TABLES;
 
     const out: Record<string, unknown[]> = {};
 
@@ -220,7 +163,7 @@ export async function GET(req: Request) {
       JSON.stringify(
         {
           app: "sjjs-sms",
-          version: 3,
+          version: BACKUP_VERSION,
           credentialsIncluded: false,
           schoolId,
           exportedAt: new Date().toISOString(),
@@ -601,62 +544,16 @@ export async function POST(req: Request) {
   // Tenant tables in foreign-key order. Every delete and insert is scoped to
   // the signed-in admin's school, so other schools are never touched.
   // Tables added in backup v3 are optional so v2 backups still restore.
-  const tenantTables: [string, any][] = [
-    ["academic_years", academicYears],
-    ["classes", classes],
-    ["sections", sections],
-    ["subjects", subjects],
-    ["students", students],
-    ["teachers", teachers],
-    ["users", users],
-    ["parent_children", parentChildren],
-    ["class_subjects", classSubjects],
-    ["enrollments", enrollments],
-    ["attendance", attendance],
-    ["examinations", examinations],
-    ["exam_subjects", examSubjects],
-    ["marks", marks],
-    ["notes", notes],
-    ["notices", notices],
-    ["grading_scale", gradingScale],
-    ["audit_logs", auditLogs],
-    ["fee_categories", feeCategories],
-    ["fee_structures", feeStructures],
-    ["fee_concessions", feeConcessions],
-    ["fee_invoices", feeInvoices],
-    ["fee_invoice_items", feeInvoiceItems],
-    ["fee_payments", feePayments],
-    ["fee_invoice_concessions", feeInvoiceConcessions],
-  ];
-  const optionalBackupTables = new Set(["fee_concessions", "fee_invoice_concessions"]);
+  const tenantTables = RESTORE_TENANT_TABLES;
+  const optionalBackupTables = OPTIONAL_RESTORE_TABLES;
 
   // A partial backup would orphan rows, so every required tenant table must be present.
-  const missing = tenantTables
-    .map(([name]) => name)
-    .filter((name) => !optionalBackupTables.has(name) && !Array.isArray(payload.data[name]));
-  if (!Array.isArray(payload.data.settings)) missing.push("settings");
+  const missing = findMissingRestoreTables(payload.data);
   if (missing.length > 0) {
     return NextResponse.json(
       { error: `Backup is incomplete. Missing: ${missing.join(", ")}.` },
       { status: 400 }
     );
-  }
-
-  // Restoring replaces the tenant's student list, so enforce the plan limit on
-  // the incoming (non-deleted) student count before touching any data.
-  if (await isFeatureEnabled("subscription_enforcement", schoolId)) {
-    const limitInfo = await getStudentLimitForSchool(schoolId);
-    if (limitInfo.limit != null) {
-      const incoming = countNonDeletedStudentsInPayload(payload.data.students);
-      if (incoming > limitInfo.limit) {
-        return NextResponse.json(
-          {
-            error: `This backup contains ${incoming} active students, which exceeds your plan limit of ${limitInfo.limit}${limitInfo.planName ? ` on ${limitInfo.planName}` : ""}. Nothing was changed.`,
-          },
-          { status: 400, headers: { "Cache-Control": "private, no-store" } }
-        );
-      }
-    }
   }
 
   const prepared: [string, any, Record<string, unknown>[]][] = [];
@@ -675,7 +572,7 @@ export async function POST(req: Request) {
         ? []
         : (payload.data[name] as unknown[]);
       const rows = rawRows.map((raw) =>
-        prepareRow(table, raw, schoolId, name)
+        prepareBackupRow(table, raw, schoolId, name)
       );
       // The platform owner account is managed outside school restores.
       if (name === "users") {
@@ -715,66 +612,25 @@ export async function POST(req: Request) {
         .map((r) => ({ key: r.key as string, value: r.value == null ? null : String(r.value) }))
     : [];
 
-  const schoolUserIds = db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.schoolId, schoolId));
-
-  const operations: any[] = [
-    db.delete(sessions).where(inArray(sessions.userId, schoolUserIds)),
-  ];
-
-  for (const [name, table] of [...tenantTables].reverse()) {
-    operations.push(
-      name === "users"
-        ? db.delete(users).where(and(eq(users.schoolId, schoolId), ne(users.id, PLATFORM_OWNER_USER_ID)))
-        : db.delete(table).where(eq(table.schoolId, schoolId))
-    );
-  }
-
-  for (const [, table, rows] of prepared) {
-    for (let k = 0; k < rows.length; k += 500) {
-      operations.push(db.insert(table).values(rows.slice(k, k + 500) as any));
-    }
-  }
-
-  // Clear this tenant's existing settings before restoring the backup so
-  // removed keys don't linger after a restore.
-  operations.push(
-    schoolId === 1
-      ? db.delete(settings).where(sql`${settings.key} not like 's%:%'`)
-      : db.delete(settings).where(sql`${settings.key} like ${`s${schoolId}:%`}`),
-  );
-
-  for (const row of settingRows) {
-    operations.push(
-      db.insert(settings).values(row).onConflictDoUpdate({ target: settings.key, set: { value: row.value } })
-    );
-  }
-
   // Restore serial counters after explicit IDs are inserted from the backup.
-  const sequenceTables = [
-    "academic_years", "classes", "sections", "subjects", "students", "teachers",
-    "users", "parent_children", "class_subjects", "enrollments", "attendance",
-    "examinations", "exam_subjects", "marks", "notes", "notices", "grading_scale",
-    "audit_logs", "fee_categories", "fee_structures", "fee_invoices",
-    "fee_invoice_items", "fee_payments", "fee_concessions",
-    "fee_invoice_concessions", "sessions",
-  ];
-  for (const tableName of sequenceTables) {
-    operations.push(db.execute(sql.raw(
-      `SELECT setval(pg_get_serial_sequence('"${tableName}"', 'id'), COALESCE(MAX(id), 1), MAX(id) IS NOT NULL) FROM "${tableName}"`
-    )));
-  }
+  const sequenceTables = RESTORE_SEQUENCE_TABLES;
 
-  // Neon HTTP batch executes the statements as one database transaction:
-  // any failure (for example an id owned by another school) rolls it all back.
-  try {
-    await db.batch(operations as any);
-  } catch (error) {
-    console.error("Restore failed", error);
+  // One transaction on the pg pool: the same per-school advisory lock used by
+  // student creation is acquired before the plan-limit re-check and all
+  // deletes/inserts. Any failure rolls back, leaving the original data intact.
+  const restore = await runSchoolRestore({
+    pool: feePaymentPool,
+    schoolId,
+    incomingStudentCount: countNonDeletedStudentsInPayload(payload.data.students),
+    tenantTables,
+    prepared,
+    settingRows,
+    sequenceTables,
+    platformOwnerUserId: PLATFORM_OWNER_USER_ID,
+  });
+  if (!restore.ok) {
     return NextResponse.json(
-      { error: "Restore failed and nothing was changed. The backup may not match this school." },
+      { error: restore.error },
       { status: 400, headers: { "Cache-Control": "private, no-store" } }
     );
   }

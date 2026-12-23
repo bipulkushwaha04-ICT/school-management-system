@@ -8,7 +8,7 @@ import {
   students,
   subscriptionPlans,
 } from "@/db/schema";
-import { isFeatureEnabled, getPlatformNumberSetting, type FeatureFlagKey } from "./feature-flags";
+import { isFeatureEnabled, getPlatformNumberSetting, tenantFlagKey, type FeatureFlagKey } from "./feature-flags";
 import { isPlatformAdminUser } from "./platform-identity";
 
 export const DEFAULT_GRACE_DAYS = 7;
@@ -414,15 +414,36 @@ export async function acquireStudentLock(client: PoolClient, schoolId: number): 
 }
 
 /**
- * Must be called inside a transaction after acquireStudentLock(). Re-checks the
- * limit atomically so concurrent requests cannot bypass it.
+ * Transaction-scoped feature-flag read. Mirrors `isFeatureEnabled` (tenant
+ * override wins over the platform flag) but uses the caller's client so the
+ * check participates in the same transaction and snapshot as the guarded write.
  */
-export async function assertStudentLimitInTransaction(
+export async function isFeatureEnabledWithClient(
+  client: PoolClient,
+  key: FeatureFlagKey,
+  schoolId?: number,
+): Promise<boolean> {
+  if (schoolId) {
+    const override = await client.query<{ value: string | null }>(
+      "SELECT value FROM settings WHERE key = $1 LIMIT 1",
+      [tenantFlagKey(schoolId, key)],
+    );
+    const overrideValue = override.rows[0]?.value;
+    if (overrideValue === "true") return true;
+    if (overrideValue === "false") return false;
+  }
+  const global = await client.query<{ value: string | null }>(
+    "SELECT value FROM platform_settings WHERE key = $1 LIMIT 1",
+    [key],
+  );
+  return global.rows[0]?.value === "true";
+}
+
+async function getPlanLimitWithClient(
   client: PoolClient,
   schoolId: number,
-): Promise<string | null> {
-  if (!(await isFeatureEnabled("subscription_enforcement", schoolId))) return null;
-  const planResult = await client.query<{ student_limit: number | null; name: string }>(
+): Promise<{ studentLimit: number | null; planName: string | null; hasPlan: boolean }> {
+  const planResult = await client.query<{ student_limit: number | null; name: string | null }>(
     `SELECT p.student_limit, p.name
        FROM school_subscriptions s
        JOIN subscription_plans p ON p.id = s.plan_id
@@ -431,17 +452,53 @@ export async function assertStudentLimitInTransaction(
     [schoolId],
   );
   const plan = planResult.rows[0];
-  if (!plan) {
+  if (!plan) return { studentLimit: null, planName: null, hasPlan: false };
+  return { studentLimit: plan.student_limit, planName: plan.name, hasPlan: true };
+}
+
+/**
+ * Must be called inside a transaction after acquireStudentLock(). Re-checks the
+ * limit atomically so concurrent requests cannot bypass it.
+ */
+export async function assertStudentLimitInTransaction(
+  client: PoolClient,
+  schoolId: number,
+): Promise<string | null> {
+  if (!(await isFeatureEnabledWithClient(client, "subscription_enforcement", schoolId))) return null;
+  const plan = await getPlanLimitWithClient(client, schoolId);
+  if (!plan.hasPlan) {
     return "No active subscription plan is assigned to your school. Contact the platform administrator.";
   }
-  if (plan.student_limit == null) return null;
+  if (plan.studentLimit == null) return null;
   const countResult = await client.query<{ c: number }>(
     "SELECT count(*)::int AS c FROM students WHERE school_id = $1 AND deleted_at IS NULL",
     [schoolId],
   );
   const count = Number(countResult.rows[0]?.c ?? 0);
-  if (count >= plan.student_limit) {
-    return studentLimitMessage(count, plan.student_limit, plan.name);
+  if (count >= plan.studentLimit) {
+    return studentLimitMessage(count, plan.studentLimit, plan.planName);
+  }
+  return null;
+}
+
+/**
+ * Restore variant: a restore replaces the whole tenant student list, so the
+ * incoming non-deleted student count is checked against the plan limit while
+ * holding the same per-school advisory lock as student creation.
+ */
+export async function assertIncomingStudentLimitInTransaction(
+  client: PoolClient,
+  schoolId: number,
+  incomingCount: number,
+): Promise<string | null> {
+  if (!(await isFeatureEnabledWithClient(client, "subscription_enforcement", schoolId))) return null;
+  const plan = await getPlanLimitWithClient(client, schoolId);
+  if (!plan.hasPlan) {
+    return "No active subscription plan is assigned to your school. Contact the platform administrator.";
+  }
+  if (plan.studentLimit == null) return null;
+  if (incomingCount > plan.studentLimit) {
+    return `This backup contains ${incomingCount} active students, which exceeds your plan limit of ${plan.studentLimit}${plan.planName ? ` on ${plan.planName}` : ""}. Nothing was changed.`;
   }
   return null;
 }

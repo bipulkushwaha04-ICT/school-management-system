@@ -9,12 +9,9 @@ import { flashTo } from "@/actions/auth";
 import { PageHead, Badge, FormModal, ModalCancel, Field, ConfirmButton, Icon, Empty } from "@/components/ui";
 import { todayStr, getSchool } from "@/lib/grading";
 import { dateYearsBefore, isValidDateString } from "@/lib/date-validation";
+import { getWriteBlockReason } from "@/lib/subscriptions";
+import { createStudentWithinLimit } from "@/lib/student-create";
 import { feePaymentPool } from "@/lib/fee-payment-pool";
-import {
-  getWriteBlockReason,
-  acquireStudentLock,
-  assertStudentLimitInTransaction,
-} from "@/lib/subscriptions";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import { BsDateInput } from "@/components/BsDateInput";
 
@@ -224,54 +221,9 @@ export async function saveStudent(formData: FormData) {
   } else {
     // Serialize student creation per school and re-check the plan limit inside
     // the transaction so concurrent requests cannot exceed the limit.
-    const client = await feePaymentPool.connect();
-    try {
-      await client.query("BEGIN");
-      await acquireStudentLock(client, schoolId);
-      const limitError = await assertStudentLimitInTransaction(client, schoolId);
-      if (limitError) {
-        await client.query("ROLLBACK");
-        return await flashTo("/students", limitError, true);
-      }
-      const inserted = await client.query<{ id: number }>(
-        `INSERT INTO students
-          (school_id, name, admission_no, dob, gender, address, contact, email,
-           nationality, blood_group, father_name, mother_name, guardian_name,
-           guardian_contact, guardian_occupation, previous_school)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-         RETURNING id`,
-        [
-          schoolId,
-          data.name,
-          data.admissionNo,
-          data.dob,
-          data.gender,
-          data.address,
-          data.contact,
-          data.email,
-          data.nationality,
-          data.bloodGroup,
-          data.fatherName,
-          data.motherName,
-          data.guardianName,
-          data.guardianContact,
-          data.guardianOccupation,
-          data.previousSchool,
-        ],
-      );
-      const newId = inserted.rows[0]?.id;
-      if (!newId) throw new Error("Student creation failed.");
-      await client.query("COMMIT");
-      studentId = newId;
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      if ((error as { code?: string }).code === "23505") {
-        return await flashTo("/students", `Admission number ${admissionNo} is already in use.`, true);
-      }
-      throw error;
-    } finally {
-      client.release();
-    }
+    const created = await createStudentWithinLimit(feePaymentPool, schoolId, data);
+    if (!created.ok) return await flashTo("/students", created.error, true);
+    studentId = created.id;
   }
 
   // Save enrollment for the active academic year.

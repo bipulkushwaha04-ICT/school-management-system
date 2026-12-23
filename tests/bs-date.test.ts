@@ -72,3 +72,30 @@ test("BS formatting produces dual labels and Nepali digits without silent fallba
   assert.equal(formatBs("1900-01-01"), null);
   assert.equal(toNepaliDigits("2083-09-07"), "२०८३-०९-०७");
 });
+
+test("AD dates beyond the library's native range use the verified inverse search", () => {
+  const anchors = ["2040-12-30", "2040-12-31", "2041-01-01", "2041-01-14", "2042-04-13", "2043-04-14"];
+  for (const ad of anchors) {
+    const converted = adToBs(ad);
+    assert.equal(converted.ok, true, `adToBs ${ad}`);
+    if (converted.ok) {
+      const back = bsToAd(converted.value);
+      assert.deepEqual(back, { ok: true, value: ad }, `round trip ${ad}`);
+      // The library's own AD->BS guard stops at 2040-12-31, so also confirm
+      // the BS value maps back through the library's BS->AD path.
+      assert.equal(formatBs(ad), `${String(converted.value.year).padStart(4, "0")}-${String(converted.value.month).padStart(2, "0")}-${String(converted.value.day).padStart(2, "0")}`);
+    }
+  }
+  const farEnd = bsToAd("2097-01-01");
+  assert.equal(farEnd.ok, true);
+  if (farEnd.ok) assert.deepEqual(adToBs(farEnd.value), { ok: true, value: { year: 2097, month: 1, day: 1 } });
+  assert.equal(bsToAd("2099-12-31").ok, true);
+  assert.equal(bsToAd("2099-12-32").ok, false);
+});
+
+test("Asia/Kathmandu timezone controls the Nepal calendar day", async () => {
+  const { todayInTimeZone } = await import("../src/lib/date-validation");
+  // 18:15 UTC is exactly midnight in Nepal (UTC+05:45).
+  assert.equal(todayInTimeZone(new Date("2026-12-22T18:14:59Z"), "Asia/Kathmandu"), "2026-12-22");
+  assert.equal(todayInTimeZone(new Date("2026-12-22T18:15:00Z"), "Asia/Kathmandu"), "2026-12-23");
+});

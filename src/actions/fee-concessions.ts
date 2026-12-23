@@ -15,6 +15,7 @@ import { currentSchoolId } from "@/lib/tenant";
 import { feePaymentPool } from "@/lib/fee-payment-pool";
 import { getWriteBlockReason, hasFeature } from "@/lib/subscriptions";
 import {
+  evaluateConcessionApproval,
   parseDiscountValueInput,
   parseMaxDiscountInput,
   validateConcessionDraft,
@@ -250,11 +251,16 @@ export async function approveFeeConcession(formData: FormData) {
         [schoolId],
       );
       const activeAdmins = Number(adminCount.rows[0]?.c ?? 0);
-      if (activeAdmins >= 2 && row.requested_by_id === user.id) {
-        failure = "Another active administrator must approve a concession you created.";
+      const decision = evaluateConcessionApproval({
+        activeAdminCount: activeAdmins,
+        requestedById: row.requested_by_id,
+        approverId: user.id,
+      });
+      if (!decision.ok) {
+        failure = decision.error;
         await client.query("ROLLBACK");
       } else {
-        selfApproved = activeAdmins < 2 && row.requested_by_id === user.id;
+        selfApproved = decision.selfApproved;
         await client.query(
           `UPDATE fee_concessions
               SET status = 'approved', approved_by_id = $1, approved_at = now(), updated_at = now()
