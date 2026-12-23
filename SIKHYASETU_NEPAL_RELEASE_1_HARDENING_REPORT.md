@@ -52,7 +52,7 @@ Added:
 ### 1.4 New commits
 
 - `fbe5637` — `fix: harden restore/student-creation concurrency and verify Phase 1.1` (code, tests, package script)
-- A follow-up local commit adds this report (hash shown by `git log`; no push).
+- `b4aca67` — `docs: add Nepal Release 1 Phase 1.1 hardening report` (this report)
 
 ---
 
